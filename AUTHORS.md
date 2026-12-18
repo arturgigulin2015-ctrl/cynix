@@ -1,7 +1,7 @@
 # Authors / Авторы
 
 ## Original author / Автор проекта
-- **Artur** — idea, design, rules of the network, project owner.
+- **Artur (artur_88)** — idea, design, rules of the network, project owner.
   Автор идеи, правил сети и владелец проекта.
 
 ## Built with / Сделано с помощью
