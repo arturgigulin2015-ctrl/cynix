@@ -1,17 +1,25 @@
 # Cynix (NXC) — ready-made programs
 
-Download, unpack, run `nxc-launcher`. Nothing to compile.
+Download the zip for your system, unpack, run `cynix` (`cynix.exe` on Windows). Nothing to compile.
 
-**Source code:** https://github.com/arturgigulin2015-ctrl/cynix — every build here is made from that code; the tag of a
-release here equals the tag there.
+**Source code:** https://github.com/arturgigulin2015-ctrl/cynix — every build here is made from that code
+(`scripts/release.sh`).
 
-| File | For |
+| Folder | System |
 |---|---|
-| `cynix-<version>-linux-x86_64.tar.gz` | Linux, ordinary PC |
-| `cynix-<version>-linux-aarch64.tar.gz` | Linux ARM (servers, Raspberry Pi) |
+| [`windows/`](windows) | Windows 10 / 11, 64-bit |
+| [`linux/x86_64/`](linux/x86_64) | Linux, ordinary PC (glibc 2.31+: Ubuntu 20.04+, Debian 11+) |
+| [`linux/aarch64/`](linux/aarch64) | Linux ARM 64-bit (servers, Raspberry Pi 4/5) |
 
-Each release lists SHA-256 sums of its files — check them before running.
+Inside the zip:
+```
+cynix-<version>/
+  cynix(.exe)     ← start this
+  bin/            ← launcher, node, wallet, miner, GPU bridge — separate files
+  README.txt  LICENSE.txt
+```
+Check files against `SHA256SUMS.txt`.
 
-**Status:** testnet. Not for real money yet.
+**Status:** testnet. Coins have no value yet.
 
-License: GPL-3.0-or-later, authors and notice — in the source repository.
+License: GPL-3.0-or-later; authors and notice — in the source repository.

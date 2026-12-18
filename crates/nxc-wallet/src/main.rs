@@ -65,11 +65,11 @@ fn main() {
     }
     let save = |words: &str| {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o
             .open(&file)
             .unwrap_or_else(|e| fail(&format!("не создать {file} (уже есть?): {e}")));
         f.write_all(&keystore::encrypt(words, &new_password())).unwrap_or_else(|e| fail(&e.to_string()));

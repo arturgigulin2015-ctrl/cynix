@@ -93,15 +93,15 @@ impl App {
 
     fn save(&mut self, words: &str, password: &str) -> Result<Wallet, Reply> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         if password.chars().count() < 8 {
             return Err(Reply::err("weak_password", "пароль короче 8 символов"));
         }
         let w = Wallet::from_words(&self.p, words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("слова не подходят: {e:?}")))?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o
             .open(&self.file)
             .map_err(|e| Reply::err("file_exists", &format!("не создать {} (уже есть?): {e}", self.file)))?;
         f.write_all(&keystore::encrypt(words, password)).map_err(|e| Reply::err("io", &e.to_string()))?;

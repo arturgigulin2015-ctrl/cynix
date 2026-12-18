@@ -75,7 +75,7 @@ struct Launcher {
 }
 
 fn expand(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var("HOME")) {
+    match (p.strip_prefix("~/"), std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))) {
         (Some(rest), Ok(home)) => Path::new(&home).join(rest),
         _ => PathBuf::from(p),
     }
@@ -107,7 +107,7 @@ impl Launcher {
 
     fn open_wallet(&mut self, path: &Path) -> Result<App, String> {
         let args = vec!["--net".into(), self.net.clone(), "--file".into(), path.display().to_string(), "--node".into(), self.node_addr.clone()];
-        App::start(&self.bin.join("nxc-wallet"), &args, &self.dir.join("wallet.log"))
+        App::start(&self.bin.join(format!("nxc-wallet{}", std::env::consts::EXE_SUFFIX)), &args, &self.dir.join("wallet.log"))
     }
 
     /// Открыть окно выбора (zenity). `None` — окна нет (нет графики или программы) или отменили.
@@ -560,8 +560,8 @@ fn main() {
         }
     }
     println!("Cynix: запускаю узел (сеть {net}, папка {})…", dir.display());
-    let node = App::start(&bin.join("nxc-node"), &node_args, &dir.join("node.log")).unwrap_or_else(|e| fail(&e));
-    let miner = App::start(&bin.join("nxc-miner"), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log")).unwrap_or_else(|e| fail(&e));
+    let node = App::start(&bin.join(format!("nxc-node{}", std::env::consts::EXE_SUFFIX)), &node_args, &dir.join("node.log")).unwrap_or_else(|e| fail(&e));
+    let miner = App::start(&bin.join(format!("nxc-miner{}", std::env::consts::EXE_SUFFIX)), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log")).unwrap_or_else(|e| fail(&e));
     let mut l = Launcher { net, dir, bin, node_addr, node, miner, wallet: None, address: String::new() };
     let mut ui = Ui { lines: std::io::stdin().lock().lines() };
     // Вход → главное меню → «выйти из кошелька» возвращает ко входу.
