@@ -90,6 +90,9 @@ impl Plan {
     }
 }
 
+/// Ящик синхронизации → (когда положили, зашифрованные байты).
+type Mailboxes = HashMap<[u8; 32], Vec<(Instant, Vec<u8>)>>;
+
 struct Node {
     p: Params,
     chain: Mutex<Chain>,
@@ -107,6 +110,8 @@ struct Node {
     node_key: Option<nxc_crypto::Keypair>,
     /// Высота, на которой последний раз пробовали ответить.
     proved_at: AtomicU64,
+    /// Ящики синхронизации устройств (J-079): ящик → (когда положили, зашифрованные байты).
+    mailboxes: Mutex<Mailboxes>,
 }
 
 fn unix_ms() -> u128 {
@@ -525,6 +530,38 @@ impl Node {
                     }
                     peer.send(&Msg::TxReply(reply.err().unwrap_or_default()));
                 }
+                Msg::SyncPut { mailbox, data } => {
+                    if data.len() as u64 > self.p.devsync_item_bytes {
+                        break "слишком длинное сообщение синхронизации".into();
+                    }
+                    let ttl = std::time::Duration::from_secs(self.p.devsync_ttl_secs);
+                    let mut m = self.mailboxes.lock().expect("ящики");
+                    m.retain(|_, v| {
+                        v.retain(|(t, _)| t.elapsed() < ttl);
+                        !v.is_empty()
+                    });
+                    // Новую записку пересылаем пирам: устройства обычно говорят каждое со своим узлом.
+                    // Уже известная не пересылается — так рассылка не ходит по кругу.
+                    let fresh = (m.contains_key(&mailbox) || (m.len() as u64) < self.p.devsync_boxes) && {
+                        let v = m.entry(mailbox).or_default();
+                        let fresh = !v.iter().any(|(_, d)| *d == data);
+                        if fresh {
+                            v.push((Instant::now(), data.clone()));
+                            let extra = v.len().saturating_sub(self.p.devsync_box_items as usize);
+                            v.drain(..extra);
+                        }
+                        fresh
+                    };
+                    drop(m);
+                    if fresh {
+                        self.broadcast(&Msg::SyncPut { mailbox, data }, Some(id));
+                    }
+                }
+                Msg::SyncGet { mailbox } => {
+                    let ttl = std::time::Duration::from_secs(self.p.devsync_ttl_secs);
+                    let items = self.mailboxes.lock().expect("ящики").get(&mailbox).map(|v| v.iter().filter(|(t, _)| t.elapsed() < ttl).map(|(_, d)| d.clone()).collect()).unwrap_or_default();
+                    peer.send(&Msg::SyncBox { you: addr.clone(), items });
+                }
                 Msg::GetAccount { key, amount } => {
                     let m = {
                         let c = self.chain.lock().expect("цепь");
@@ -561,7 +598,7 @@ impl Node {
                     let (block, seed, _) = self.template(miner, want);
                     peer.send(&Msg::Template { seed, block: block.encode() });
                 }
-                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } => {}
+                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } => {}
                 Msg::Ping(n) => peer.send(&Msg::Pong(n)),
                 Msg::Pong(sent) => log(&format!("задержка до {addr}: {} мс туда-обратно", (unix_ms() as u64).saturating_sub(sent))),
             }
@@ -742,6 +779,7 @@ fn main() {
             w.keypair().clone()
         }),
         proved_at: AtomicU64::new(u64::MAX),
+        mailboxes: Mutex::new(HashMap::new()),
     });
     if node.p.check_pow {
         // Сеть с проверкой работы: без неё узел принимал бы блоки без труда майнеров.

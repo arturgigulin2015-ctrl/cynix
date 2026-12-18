@@ -5,3 +5,6 @@
 *.wallet
 /data/
 .claude/settings.local.json
+# проверки только для разработки — не в GitHub
+/starttest.sh
+/results/

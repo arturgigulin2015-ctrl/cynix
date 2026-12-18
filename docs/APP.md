@@ -64,7 +64,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 
 ## Команды (api 1)
 
-### nxc-wallet — `nxc-wallet --app --file ФАЙЛ --node host:port [--net …] [--socks …]`
+### nxc-wallet — `nxc-wallet --app --file ФАЙЛ --node host:port [--net …] [--socks …] [--list wallets.txt]`
 | Команда | Что делает | Ответ |
 |---|---|---|
 | `status` | состояние | `network`, `file` (есть ли файл), `unlocked`, `address` |
@@ -77,7 +77,12 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `send <адрес> <сумма> [комиссия]` | перевод | `tx`, `amount`, `fee` |
 | `node_register <ключ узла> [адрес выплат]` | регистрация «держателя сети», залог с этого кошелька | — |
 | `node_exit <ключ узла>` | выход, залог вернётся через ~7 суток | — |
-Коды ошибок: `locked`, `bad_password`, `weak_password`, `file_exists`, `no_file`, `bad_words`, `bad_address`, `bad_amount`, `not_enough_funds`, `rejected` (узел не принял, причина в `text`), `node_offline`, `missing_arg`.
+| `wallets` | список кошельков устройства (J-079) | `wallets`: [{`n`, `name`, `address`, `sync`, `path`, `exists`, `current`}] |
+| `wallet_add [имя]` / `wallet_rename <n> <имя>` / `wallet_sync <n> on\|off` / `wallet_remove <n>` | список: добавить открытый, переименовать, синхронизация, убрать (файл остаётся) | `wallets` |
+| `sync_find [секунд]` | найти другие устройства с этим кошельком (через узел, в шифре) | `devices`: [{`id`, `name`, `wants_me`}] |
+| `sync_start <id> [секунд]` | согласие этого устройства; ждёт согласия того, соединяется напрямую, обменивается кошельками | `peer`, `sent`, `received` (новых), `renamed` |
+| `sync_items` / `sync_import <n> <пароль>` | пришедшие новые кошельки / добавить (пароль от того кошелька) | `items` / `already`, `name`, `path` |
+Коды ошибок: `locked`, `bad_password`, `weak_password`, `file_exists`, `no_file`, `bad_words`, `bad_address`, `bad_amount`, `not_enough_funds`, `rejected` (узел не принял, причина в `text`), `node_offline`, `missing_arg`, `sync_off`, `no_answer`, `no_direct` (устройства не видят друг друга напрямую), `transfer`.
 
 ### nxc-miner — `nxc-miner --app --node host:port [--net …]`
 | Команда | Что делает | Ответ |

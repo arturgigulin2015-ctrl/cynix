@@ -39,6 +39,12 @@ pub enum Msg {
     GetTemplate { miner: Hash, algo: u8 },
     /// Ответ узла: ключ RandomX для этой высоты и байты блока (найдя nonce, майнер шлёт `Block`).
     Template { seed: Hash, block: Vec<u8> },
+    /// Синхронизация устройств (J-079): положить зашифрованное сообщение в ящик `mailbox`.
+    SyncPut { mailbox: Hash, data: Vec<u8> },
+    /// Забрать сообщения ящика; узел отвечает `SyncBox`.
+    SyncGet { mailbox: Hash },
+    /// `you` — адрес спросившего, каким его видит узел (так устройство узнаёт свой внешний IP).
+    SyncBox { you: String, items: Vec<Vec<u8>> },
 }
 
 fn hashes(b: &[u8]) -> Vec<Hash> {
@@ -83,6 +89,16 @@ impl Msg {
             Self::TxReply(r) => (10, r.as_bytes().to_vec()),
             Self::GetTemplate { miner, algo } => (11, [&miner[..], &[*algo]].concat()),
             Self::Template { seed, block } => (12, [&seed[..], block].concat()),
+            Self::SyncPut { mailbox, data } => (13, [&mailbox[..], data].concat()),
+            Self::SyncGet { mailbox } => (14, mailbox.to_vec()),
+            Self::SyncBox { you, items } => {
+                let mut b = Vec::new();
+                for x in std::iter::once(you.as_bytes()).chain(items.iter().map(Vec::as_slice)) {
+                    b.extend_from_slice(&(x.len() as u16).to_le_bytes());
+                    b.extend_from_slice(x);
+                }
+                (15, b)
+            }
         }
     }
 
@@ -112,6 +128,22 @@ impl Msg {
             12 if b.len() >= 32 => Self::Template { seed: b[..32].try_into().expect("32 байта"), block: b[32..].to_vec() },
             10 if b.len() <= 256 => Self::TxReply(String::from_utf8(b).map_err(|_| bad("не UTF-8"))?),
             7 if b.len() >= 8 && (b.len() - 8).is_multiple_of(32) => Self::Hashes { start: u64_at(&b, 0)?, hashes: hashes(&b[8..]) },
+            13 if b.len() >= 32 => Self::SyncPut { mailbox: b[..32].try_into().expect("32 байта"), data: b[32..].to_vec() },
+            14 if b.len() == 32 => Self::SyncGet { mailbox: b[..].try_into().expect("32 байта") },
+            15 => {
+                let mut parts = Vec::new();
+                let mut i = 0;
+                while i < b.len() {
+                    let n = usize::from(u16::from_le_bytes(b.get(i..i + 2).ok_or_else(|| bad("короткое сообщение"))?.try_into().expect("2 байта")));
+                    parts.push(b.get(i + 2..i + 2 + n).ok_or_else(|| bad("короткое сообщение"))?.to_vec());
+                    i += 2 + n;
+                }
+                if parts.is_empty() {
+                    return Err(bad("пустой ящик"));
+                }
+                let you = String::from_utf8(parts.remove(0)).map_err(|_| bad("не UTF-8"))?;
+                Self::SyncBox { you, items: parts }
+            }
             _ => return Err(bad("неизвестное сообщение")),
         })
     }
@@ -198,6 +230,9 @@ mod tests {
             Msg::TxReply(String::new()),
             Msg::GetTemplate { miner: [7; 32], algo: 255 },
             Msg::Template { seed: [8; 32], block: vec![1, 2] },
+            Msg::SyncPut { mailbox: [9; 32], data: vec![1, 2, 3] },
+            Msg::SyncGet { mailbox: [9; 32] },
+            Msg::SyncBox { you: "1.2.3.4:5".into(), items: vec![vec![1], vec![]] },
         ];
         let mut buf = Vec::new();
         for m in &msgs {

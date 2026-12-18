@@ -47,7 +47,7 @@ impl Ui {
     fn menu(&mut self, title: &str, items: &[(&str, &str)]) -> Result<String, Quit> {
         loop {
             println!("\n=== {title} ===");
-            for (k, t) in items {
+            for (k, t) in items.iter().filter(|(_, t)| !t.is_empty()) {
                 println!("  {k}) {t}");
             }
             let a = self.ask("Выбор: ")?;
@@ -106,7 +106,7 @@ impl Launcher {
     }
 
     fn open_wallet(&mut self, path: &Path) -> Result<App, String> {
-        let args = vec!["--net".into(), self.net.clone(), "--file".into(), path.display().to_string(), "--node".into(), self.node_addr.clone()];
+        let args = vec!["--net".into(), self.net.clone(), "--file".into(), path.display().to_string(), "--node".into(), self.node_addr.clone(), "--list".into(), self.dir.join("wallets.txt").display().to_string()];
         App::start(&self.bin.join(format!("nxc-wallet{}", std::env::consts::EXE_SUFFIX)), &args, &self.dir.join("wallet.log"))
     }
 
@@ -188,17 +188,27 @@ impl Launcher {
         }
         loop {
             let last = self.last_wallet();
-            let have = last.exists();
-            let mut items = vec![("1", "Создать новый кошелёк"), ("2", "Войти в кошелёк (файл и пароль)"), ("3", "Восстановить кошелёк по 12 словам"), ("0", "Выход")];
-            if !have {
-                println!("\nКошелёк не найден ({}). Создайте новый или восстановите по словам.", last.display());
-            } else {
-                items[1].1 = "Войти в кошелёк";
+            let list = self.wallet_list(&last);
+            if list.is_empty() && !last.exists() {
+                println!("\nКошельков пока нет. Создайте новый или восстановите по словам.");
+            } else if !list.is_empty() {
+                println!("\nВаши кошельки — войти по номеру:");
+                Self::print_wallets(&list);
             }
-            match ui.menu(&format!("Cynix — сеть {}", self.net), &items)?.as_str() {
-                "1" => self.create(ui, false)?,
-                "3" => self.create(ui, true)?,
-                "2" => self.unlock(ui, &last)?,
+            let n = list.len();
+            let keys: Vec<String> = (1..=n + 3).map(|k| k.to_string()).collect();
+            let mut items: Vec<(&str, &str)> = keys[..n].iter().map(|k| (k.as_str(), "")).collect();
+            items.extend([(keys[n].as_str(), "Создать новый кошелёк"), (keys[n + 1].as_str(), "Войти из файла (файл и пароль)"), (keys[n + 2].as_str(), "Восстановить кошелёк по 12 словам"), ("0", "Выход")]);
+            let choice = ui.menu(&format!("Cynix — сеть {}", self.net), &items)?;
+            match choice.parse::<usize>() {
+                Ok(k) if (1..=n).contains(&k) => {
+                    let path = PathBuf::from(field(&list[k - 1], "path").unwrap_or_default());
+                    println!("\nКошелёк «{}»", field(&list[k - 1], "name").unwrap_or_default());
+                    self.unlock_file(ui, &path, false)?;
+                }
+                Ok(k) if k == n + 1 => self.create(ui, false)?,
+                Ok(k) if k == n + 2 => self.unlock(ui, &last)?,
+                Ok(k) if k == n + 3 => self.create(ui, true)?,
                 _ => return Ok(false),
             }
             if self.wallet.is_some() {
@@ -263,7 +273,7 @@ impl Launcher {
         println!("  ✔ Кошелёк сохранён в {}\n  Адрес: {}", path.display(), self.address);
         self.remember(&path);
         self.wallet = Some(w);
-        Ok(())
+        self.after_login(ui, !restore)
     }
 
     fn unlock(&mut self, ui: &mut Ui, last: &Path) -> Result<(), Quit> {
@@ -296,12 +306,160 @@ impl Launcher {
                 println!("  ✔ Вход выполнен. Адрес: {}", self.address);
                 self.remember(&path);
                 self.wallet = Some(w);
-                return Ok(());
+                return self.after_login(ui, false);
             }
             println!("  ✘ {}", r.text());
         }
         w.close("quit");
         Ok(())
+    }
+
+    /// Список кошельков устройства (J-079) — через программу кошелька, она владеет списком.
+    fn wallet_list(&mut self, any: &Path) -> Vec<String> {
+        let r = match self.wallet.as_mut() {
+            Some(w) => w.call("wallets"),
+            None => match self.open_wallet(any) {
+                Ok(mut w) => {
+                    let r = w.call("wallets");
+                    w.close("quit");
+                    r
+                }
+                Err(_) => return Vec::new(),
+            },
+        };
+        items(&r.0, "wallets")
+    }
+
+    fn print_wallets(list: &[String]) {
+        for w in list {
+            let f = |k: &str| field(w, k).unwrap_or_default();
+            let a = f("address");
+            let short = format!("{}…{}", &a[..a.len().min(6)], &a[a.len().saturating_sub(4)..]);
+            let mark = if f("current") == "true" { "▶" } else { " " };
+            let sync = if f("sync") == "true" { "синхр. вкл" } else { "синхр. выкл" };
+            let gone = if f("exists") == "true" { "" } else { "  (файла нет)" };
+            // Имя подсвечено; в старой консоли Windows цветовые коды видны как мусор — там без цвета.
+            let (on, off) = if cfg!(windows) { ("", "") } else { ("\x1b[1;36m", "\x1b[0m") };
+            println!("  {mark}{:>2}) {on}{}{off}  {short}  [{sync}]{gone}", f("n"), f("name"));
+        }
+    }
+
+    /// После входа: записать кошелёк в список; если его там не было (вошли, а не создали
+    /// здесь), — предложить синхронизацию с другим устройством (J-079).
+    fn after_login(&mut self, ui: &mut Ui, created: bool) -> Result<(), Quit> {
+        let list = self.wallet_list(Path::new(""));
+        let known = list.iter().any(|w| field(w, "current").as_deref() == Some("true"));
+        if known {
+            return Ok(());
+        }
+        let name = ui.ask("Имя для этого кошелька (Enter — без имени): ")?;
+        let r = self.wallet().call(&format!("wallet_add {name}"));
+        say(&r, "Кошелёк добавлен в список.");
+        if !created && ui.yes("Вы вошли в кошелёк, а не создали его. Он есть на другом устройстве? Синхронизировать с ним кошельки и имена?")? {
+            self.device_sync(ui)?;
+        }
+        Ok(())
+    }
+
+    /// Долгая команда кошелька с бегущим значком.
+    fn ticking(&mut self, cmd: &str, label: &str) -> Resp {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        let label = label.to_string();
+        let ticker = std::thread::spawn(move || {
+            let (frames, start) = (["◐", "◓", "◑", "◒"], std::time::Instant::now());
+            let mut i = 0;
+            while !d2.load(Ordering::Relaxed) {
+                print!("\r  {} {label} {} с   ", frames[i % 4], start.elapsed().as_secs());
+                let _ = std::io::stdout().flush();
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            print!("\r{}\r", " ".repeat(70));
+        });
+        let r = self.wallet().call(cmd);
+        done.store(true, Ordering::Relaxed);
+        let _ = ticker.join();
+        r
+    }
+
+    /// Синхронизация с другим устройством, где открыт этот же кошелёк (J-079).
+    fn device_sync(&mut self, ui: &mut Ui) -> Result<(), Quit> {
+        let mut r = self.wallet().call("sync_find 3");
+        if r.ok() && items(&r.0, "devices").is_empty() {
+            println!("  Другое устройство не найдено. Откройте Cynix на нём и войдите в этот же кошелёк.");
+            r = self.ticking("sync_find 120", "Ищу устройство…");
+        }
+        if !r.ok() {
+            println!("  ✘ {}", r.text());
+            return Ok(());
+        }
+        let devices = items(&r.0, "devices");
+        let Some(d) = devices.first() else {
+            println!("  ✘ За 2 минуты устройство не появилось.");
+            return Ok(());
+        };
+        let (id, name) = (field(d, "id").unwrap_or_default(), field(d, "name").unwrap_or_default());
+        let waits = field(d, "wants_me").as_deref() == Some("true");
+        let q = if waits { format!("Устройство «{name}» предлагает синхронизацию. Подтвердить?") } else { format!("Найдено устройство «{name}». Начать синхронизацию? (подтвердить нужно на обоих)") };
+        if !ui.yes(&q)? {
+            return Ok(());
+        }
+        let r = self.ticking(&format!("sync_start {id} 120"), &format!("Жду подтверждения на «{name}», затем соединяюсь…"));
+        if !r.ok() {
+            println!("  ✘ {}", r.text());
+            return Ok(());
+        }
+        println!("  ✔ Соединились с «{}»: отправлено кошельков {}, новых получено {}, имён обновлено {}.", r.get("peer"), r.get("sent"), r.get("received"), r.get("renamed"));
+        let got = items(&self.wallet().call("sync_items").0, "items");
+        for it in got {
+            let (n, name) = (field(&it, "n").unwrap_or_default(), field(&it, "name").unwrap_or_default());
+            loop {
+                let pass = ui.password(&format!("Пароль от кошелька «{name}» (Enter — пропустить): "))?;
+                if pass.is_empty() {
+                    break;
+                }
+                let r = self.wallet().call(&format!("sync_import {n} {pass}"));
+                if r.ok() {
+                    println!("  ✔ «{name}» {}", if r.get("already") == "true" { "уже есть на этом устройстве" } else { "добавлен" });
+                    break;
+                }
+                println!("  ✘ {}", r.text());
+            }
+        }
+        Ok(())
+    }
+
+    fn wallets_menu(&mut self, ui: &mut Ui) -> Result<(), Quit> {
+        loop {
+            let list = self.wallet_list(Path::new(""));
+            println!("\nКошельки этого устройства (▶ — открыт сейчас):");
+            Self::print_wallets(&list);
+            match ui.menu("Кошельки", &[("1", "Переименовать"), ("2", "Синхронизация кошелька: вкл/выкл"), ("3", "Убрать из списка (файл остаётся)"), ("4", "Синхронизировать с другим устройством"), ("0", "Назад")])?.as_str() {
+                c @ ("1" | "2" | "3") => {
+                    let n = ui.ask("Номер кошелька: ")?;
+                    let Some(w) = n.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) else {
+                        println!("  Нет такого номера.");
+                        continue;
+                    };
+                    let r = match c {
+                        "1" => {
+                            let name = ui.ask("Новое имя: ")?;
+                            self.wallet().call(&format!("wallet_rename {n} {name}"))
+                        }
+                        "2" => {
+                            let on = field(w, "sync").as_deref() != Some("true");
+                            self.wallet().call(&format!("wallet_sync {n} {}", if on { "on" } else { "off" }))
+                        }
+                        _ => self.wallet().call(&format!("wallet_remove {n}")),
+                    };
+                    say(&r, "Готово.");
+                }
+                "4" => self.device_sync(ui)?,
+                _ => return Ok(()),
+            }
+        }
     }
 
     fn wallet(&mut self) -> &mut App {
@@ -328,7 +486,8 @@ impl Launcher {
     fn main_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             println!("\n{}", self.header());
-            match ui.menu("Главное меню", &[("1", "Кошелёк"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Выйти из кошелька (сменить)"), ("0", "Закрыть программу")])?.as_str() {
+            match ui.menu("Главное меню", &[("1", "Кошелёк"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Выйти из кошелька (сменить)"), ("5", "Кошельки и синхронизация устройств"), ("0", "Закрыть программу")])?.as_str() {
+                "5" => self.wallets_menu(ui)?,
                 "1" => self.wallet_menu(ui)?,
                 "2" => self.mining_menu(ui)?,
                 "3" => self.node_menu(ui)?,

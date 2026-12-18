@@ -190,6 +190,13 @@ pub struct Params {
     /// комиссией не займёт все места (J-068).
     pub light_max_per_sender: u64,
     pub light_window_secs: u64,
+    /// Почтовый ящик синхронизации устройств на узле (J-079): сообщение живёт столько секунд,
+    /// не длиннее `devsync_item_bytes`, в ящике не больше `devsync_box_items`, ящиков не больше `devsync_boxes`.
+    /// Узел хранит только зашифрованные байты и не знает, чьи они.
+    pub devsync_ttl_secs: u64,
+    pub devsync_item_bytes: u64,
+    pub devsync_box_items: u64,
+    pub devsync_boxes: u64,
     /// Монеты на счетах в genesis: (ключ, атомы). Только тестовые сети — для проверок
     /// людьми без майнинга (J-054). В mainnet пусто: все монеты — только майнингом.
     pub genesis_funds: &'static [([u8; 32], u64)],
@@ -303,6 +310,10 @@ pub const MAINNET: Params = Params {
     light_escalation_percent: 0,
     light_max_per_sender: 0,
     light_window_secs: 0,
+    devsync_ttl_secs: 120,
+    devsync_item_bytes: 512,
+    devsync_box_items: 4,
+    devsync_boxes: 4096,
     seed_peers: &[],
     vote_window: 5040,
     vote_threshold: 4536,

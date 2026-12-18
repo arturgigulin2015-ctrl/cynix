@@ -21,6 +21,15 @@ pub const COMMANDS: &[&str] = &[
     "send_fast <адрес> <сумма> — перевод без ожидания майнеров: через 5 с кошелёк сам находит лёгкий блок (testnet, SPEC 3.7)",
     "node_register <ключ узла> [адрес выплат]",
     "node_exit <ключ узла>",
+    "wallets — список кошельков устройства (J-079)",
+    "wallet_add [имя] — добавить открытый кошелёк в список",
+    "wallet_rename <номер> <имя>",
+    "wallet_sync <номер> on|off — разрешить или запретить синхронизацию кошелька",
+    "wallet_remove <номер> — убрать из списка (файл остаётся)",
+    "sync_find [секунд] — найти другие устройства с этим же кошельком",
+    "sync_start <номер устройства> [секунд] — согласиться и синхронизироваться (нужно согласие на обоих)",
+    "sync_items — что пришло с другого устройства",
+    "sync_import <номер> <пароль> — добавить пришедший кошелёк (пароль от него)",
 ];
 
 struct App {
@@ -29,6 +38,16 @@ struct App {
     node: Option<String>,
     socks: Option<String>,
     wallet: Option<Wallet>,
+    /// Список кошельков устройства (J-079).
+    list: std::path::PathBuf,
+    /// Ключ и ящик синхронизации — из слов открытого кошелька.
+    sync: Option<([u8; 32], [u8; 32])>,
+    /// Кошельки, пришедшие с другого устройства: (имя, зашифрованный файл).
+    received: Vec<(String, Vec<u8>)>,
+}
+
+fn esc(s: &str) -> String {
+    nxc_p2p::app::json_str(s)
 }
 
 /// Сумма в ответе: атомы числом (для программы) и строка NXC (для показа).
@@ -120,6 +139,7 @@ impl App {
                 let words = new_mnemonic();
                 let w = self.save(&words, &r.rest(0))?;
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
+                self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.wallet = Some(w);
                 reply
             }
@@ -127,8 +147,10 @@ impl App {
                 if r.args.len() < 13 {
                     return Err(Reply::err("missing_arg", "нужны 12 слов и пароль"));
                 }
-                let w = self.save(&r.args[..12].join(" "), &r.rest(12))?;
+                let words = r.args[..12].join(" ");
+                let w = self.save(&words, &r.rest(12))?;
                 let reply = Reply::ok().str("address", &addr_of(&w));
+                self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.wallet = Some(w);
                 reply
             }
@@ -143,11 +165,13 @@ impl App {
                 };
                 let w = Wallet::from_words(&self.p, &words, "", 0, 0).map_err(|e| Reply::err("bad_file", &format!("слова в файле испорчены: {e:?}")))?;
                 let reply = Reply::ok().str("address", &addr_of(&w));
+                self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.wallet = Some(w);
                 reply
             }
             "lock" => {
                 self.wallet = None;
+                self.sync = None;
                 Reply::ok()
             }
             "address" => Reply::ok().str("address", &addr_of(self.wallet()?)),
@@ -211,13 +235,196 @@ impl App {
                     Err(why) => return Err(Reply::err("rejected", &format!("узел не принял: {why}"))),
                 }
             }
+            "wallets" | "wallet_add" | "wallet_rename" | "wallet_sync" | "wallet_remove" => self.wallets(r)?,
+            "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
             other => return Err(Reply::err("unknown_cmd", &format!("нет команды {other}; список — help"))),
         })
     }
 }
 
-pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>) {
-    let mut app = App { p, file, node, socks, wallet: None };
+impl App {
+    fn wallets(&mut self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_wallet::registry;
+        let io = |e: std::io::Error| Reply::err("io", &e.to_string());
+        let mut list = registry::load(&self.list);
+        let pick = |list: &[registry::Entry]| -> Result<usize, Reply> {
+            r.need(0, "номер кошелька")?.parse::<usize>().ok().filter(|n| (1..=list.len()).contains(n)).map(|n| n - 1).ok_or_else(|| Reply::err("bad_number", "нет кошелька с таким номером"))
+        };
+        match r.cmd.as_str() {
+            "wallet_add" => {
+                let address = self.wallet()?.address.to_uppercase();
+                let path = std::fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone().into());
+                let n = registry::add(&self.list, &r.rest(0), &address, &path).map_err(io)?;
+                return Ok(Reply::ok().num("n", n as u64 + 1));
+            }
+            "wallet_rename" => {
+                let i = pick(&list)?;
+                list[i].name = r.rest(1);
+            }
+            "wallet_sync" => {
+                let i = pick(&list)?;
+                list[i].sync = r.arg(1) != Some("off");
+            }
+            "wallet_remove" => {
+                let i = pick(&list)?;
+                list.remove(i);
+            }
+            _ => {}
+        }
+        if r.cmd != "wallets" {
+            registry::save(&self.list, &list).map_err(io)?;
+        }
+        let current = self.wallet.as_ref().map(|w| w.address.to_uppercase()).unwrap_or_default();
+        let items: Vec<String> = list
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                format!(
+                    "{{\"n\":{},\"name\":{},\"address\":{},\"sync\":{},\"path\":{},\"exists\":{},\"current\":{}}}",
+                    i + 1,
+                    esc(&if e.name.is_empty() { format!("Кошелёк {}", i + 1) } else { e.name.clone() }),
+                    esc(&e.address),
+                    e.sync,
+                    esc(&e.path.display().to_string()),
+                    e.path.exists(),
+                    e.address == current
+                )
+            })
+            .collect();
+        Ok(Reply::ok().raw("wallets", format!("[{}]", items.join(","))))
+    }
+
+    fn device_sync(&mut self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_wallet::sync::{self, Note};
+        use std::time::{Duration, Instant};
+        if r.cmd == "sync_items" {
+            let items: Vec<String> = self.received.iter().enumerate().map(|(i, (n, _))| format!("{{\"n\":{},\"name\":{}}}", i + 1, esc(n))).collect();
+            return Ok(Reply::ok().raw("items", format!("[{}]", items.join(","))));
+        }
+        if r.cmd == "sync_import" {
+            return self.import(r);
+        }
+        let (key, mailbox) = self.sync.ok_or_else(|| Reply::err("locked", "кошелёк заблокирован — нужна команда unlock"))?;
+        let address = self.wallet()?.address.to_uppercase();
+        let list = nxc_wallet::registry::load(&self.list);
+        if list.iter().any(|e| e.address == address && !e.sync) {
+            return Err(Reply::err("sync_off", "для этого кошелька синхронизация выключена"));
+        }
+        let (my_id, my_name) = nxc_wallet::registry::device(&self.list);
+        let node_addr = self.node.clone().ok_or_else(|| Reply::err("no_node", "кошелёк запущен без --node"))?;
+        let off = |e: std::io::Error| Reply::err("node_offline", &format!("узел: {e}"));
+        let secs = |i: usize, d: u64| r.arg(i).and_then(|s| s.parse().ok()).unwrap_or(d).min(300);
+        let others = |items: Vec<Vec<u8>>| -> Vec<Note> {
+            let mut v: Vec<Note> = Vec::new();
+            for n in items.iter().filter_map(|d| Note::open(&key, d)).filter(|n| n.id != my_id) {
+                v.retain(|x| x.id != n.id);
+                v.push(n);
+            }
+            v
+        };
+        let mut n = self.node()?;
+        if r.cmd == "sync_find" {
+            let me = Note { id: my_id.clone(), name: my_name, want: String::new(), port: 0, addrs: vec![] };
+            let until = Instant::now() + Duration::from_secs(secs(0, 3));
+            let mut last_put = None::<Instant>;
+            let found = loop {
+                if last_put.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                    n.sync_put(mailbox, me.seal(&key)).map_err(off)?;
+                    last_put = Some(Instant::now());
+                }
+                let (_, items) = n.sync_get(mailbox).map_err(off)?;
+                let found = others(items);
+                if !found.is_empty() || Instant::now() >= until {
+                    break found;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            };
+            let list: Vec<String> = found.iter().map(|d| format!("{{\"id\":{},\"name\":{},\"wants_me\":{}}}", esc(&d.id), esc(&d.name), d.want == my_id)).collect();
+            return Ok(Reply::ok().raw("devices", format!("[{}]", list.join(","))));
+        }
+        // sync_start: согласие этого устройства; ждём согласия того, затем прямое соединение.
+        let peer_id = r.need(0, "номер устройства")?.to_string();
+        let listener = std::net::TcpListener::bind("0.0.0.0:0").map_err(|e| Reply::err("io", &e.to_string()))?;
+        let port = listener.local_addr().map_err(|e| Reply::err("io", &e.to_string()))?.port();
+        let (you, _) = n.sync_get(mailbox).map_err(off)?;
+        let mut addrs: Vec<String> = Vec::new();
+        if let Some((host, _)) = you.rsplit_once(':') {
+            addrs.push(host.trim_matches(['[', ']']).to_string());
+        }
+        if let Some(ip) = sync::local_ip(&node_addr) {
+            addrs.push(ip);
+        }
+        addrs.push("127.0.0.1".into());
+        addrs.dedup();
+        let me = Note { id: my_id.clone(), name: my_name, want: peer_id.clone(), port, addrs };
+        let until = Instant::now() + Duration::from_secs(secs(1, 90));
+        let mut last_put = None::<Instant>;
+        let peer = loop {
+            if last_put.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                n.sync_put(mailbox, me.seal(&key)).map_err(off)?;
+                last_put = Some(Instant::now());
+            }
+            let (_, items) = n.sync_get(mailbox).map_err(off)?;
+            if let Some(p) = others(items).into_iter().find(|p| p.id == peer_id && p.want == me.id) {
+                // Отметиться ещё раз: тот, кто согласился раньше, увидит наше согласие.
+                n.sync_put(mailbox, me.seal(&key)).map_err(off)?;
+                break p;
+            }
+            if Instant::now() >= until {
+                return Err(Reply::err("no_answer", "другое устройство не подтвердило синхронизацию"));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        let mut s = sync::connect(&key, &me, &peer, &listener, Duration::from_secs(15)).map_err(|e| Reply::err("no_direct", &e.to_string()))?;
+        // Имя передаётся вместе с адресом («адрес<TAB>имя»): так другое устройство без пароля узнаёт,
+        // какие кошельки у него уже есть, и просто обновляет их имена.
+        let mine: Vec<(String, Vec<u8>)> = list.iter().filter(|e| e.sync).filter_map(|e| Some((format!("{}\t{}", e.address, e.name), std::fs::read(&e.path).ok()?))).collect();
+        let net = |e: std::io::Error| Reply::err("transfer", &format!("передача прервалась: {e}"));
+        s.send(&sync::pack(&mine)).map_err(net)?;
+        let got = sync::unpack(&s.recv().map_err(net)?).ok_or_else(|| Reply::err("transfer", "непонятные данные"))?;
+        let mut list = list;
+        self.received.clear();
+        let mut renamed = 0u64;
+        for (tag, data) in got.into_iter().filter(|(_, d)| keystore::is_encrypted(d)) {
+            let (addr, name) = tag.split_once('\t').unwrap_or(("", &tag));
+            match list.iter_mut().find(|e| e.address == addr && e.path.exists()) {
+                Some(e) => {
+                    // Имя берём, только если здесь кошелёк без имени: иначе устройства поменялись бы именами.
+                    if e.name.is_empty() && !name.is_empty() {
+                        e.name = name.to_string();
+                        renamed += 1;
+                    }
+                }
+                None => self.received.push((name.to_string(), data)),
+            }
+        }
+        nxc_wallet::registry::save(&self.list, &list).map_err(|e| Reply::err("io", &e.to_string()))?;
+        Ok(Reply::ok().num("renamed", renamed).str("peer", &peer.name).num("sent", mine.len() as u64).num("received", self.received.len() as u64))
+    }
+
+    fn import(&mut self, r: &Request) -> Result<Reply, Reply> {
+        let i = r.need(0, "номер")?.parse::<usize>().ok().filter(|n| (1..=self.received.len()).contains(n)).ok_or_else(|| Reply::err("bad_number", "нет такого номера"))? - 1;
+        let (name, data) = self.received[i].clone();
+        let words = keystore::decrypt(&data, &r.rest(1)).map_err(|_| Reply::err("bad_password", "неверный пароль"))?;
+        let w = Wallet::from_words(&self.p, &words, "", 0, 0).map_err(|e| Reply::err("bad_file", &format!("{e:?}")))?;
+        let address = w.address.to_uppercase();
+        let list = nxc_wallet::registry::load(&self.list);
+        if let Some(e) = list.iter().find(|e| e.address == address && e.path.exists()) {
+            return Ok(Reply::ok().bool("already", true).str("name", &e.name));
+        }
+        let dir = self.list.parent().map(std::path::Path::to_path_buf).unwrap_or_default().join("wallets");
+        std::fs::create_dir_all(&dir).map_err(|e| Reply::err("io", &e.to_string()))?;
+        let base: String = if name.is_empty() { "wallet".to_string() } else { name.clone() }.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let path = (0..).map(|k| dir.join(if k == 0 { format!("{base}.nxcw") } else { format!("{base}-{k}.nxcw") })).find(|p| !p.exists()).expect("свободное имя найдётся");
+        std::fs::write(&path, &data).map_err(|e| Reply::err("io", &e.to_string()))?;
+        nxc_wallet::registry::add(&self.list, &name, &address, &path).map_err(|e| Reply::err("io", &e.to_string()))?;
+        Ok(Reply::ok().bool("already", false).str("name", &name).str("path", &path.display().to_string()))
+    }
+}
+
+pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
+    let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new() };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

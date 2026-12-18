@@ -6,6 +6,8 @@
 //!   отправка перевода с ответом «принят» / причина отказа.
 
 pub mod keystore;
+pub mod registry;
+pub mod sync;
 
 use std::io::BufReader;
 use std::net::TcpStream;
@@ -146,6 +148,19 @@ impl NodeClient {
                 return Ok(x);
             }
         }
+    }
+
+    /// Положить зашифрованную записку в ящик синхронизации на узле (J-079).
+    pub fn sync_put(&mut self, mailbox: [u8; 32], data: Vec<u8>) -> std::io::Result<()> {
+        Msg::SyncPut { mailbox, data }.write(&mut self.writer)
+    }
+
+    /// Записки ящика и наш адрес, каким его видит узел.
+    pub fn sync_get(&mut self, mailbox: [u8; 32]) -> std::io::Result<(String, Vec<Vec<u8>>)> {
+        self.ask(&Msg::SyncGet { mailbox }, |m| match m {
+            Msg::SyncBox { you, items } => Some((you, items)),
+            _ => None,
+        })
     }
 
     pub fn account(&mut self, key: &PublicKey, amount: u64) -> std::io::Result<AccountInfo> {

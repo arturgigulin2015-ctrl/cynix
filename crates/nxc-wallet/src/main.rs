@@ -60,7 +60,7 @@ fn main() {
     };
     let file = need("--file");
     if args.iter().any(|a| a == "--app") {
-        app_mode::run(p, file, get("--node"), get("--socks"));
+        app_mode::run(p, file, get("--node"), get("--socks"), get("--list"));
         return;
     }
     let save = |words: &str| {
