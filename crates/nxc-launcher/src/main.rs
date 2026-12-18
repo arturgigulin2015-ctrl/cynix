@@ -199,7 +199,7 @@ impl Launcher {
             let keys: Vec<String> = (1..=n + 3).map(|k| k.to_string()).collect();
             let mut items: Vec<(&str, &str)> = keys[..n].iter().map(|k| (k.as_str(), "")).collect();
             items.extend([(keys[n].as_str(), "Создать новый кошелёк"), (keys[n + 1].as_str(), "Войти из файла (файл и пароль)"), (keys[n + 2].as_str(), "Восстановить кошелёк по 12 словам"), ("0", "Выход")]);
-            let choice = ui.menu(&format!("Cynix — сеть {}", self.net), &items)?;
+            let choice = ui.menu(&Self::title(&self.net), &items)?;
             match choice.parse::<usize>() {
                 Ok(k) if (1..=n).contains(&k) => {
                     let path = PathBuf::from(field(&list[k - 1], "path").unwrap_or_default());
@@ -436,7 +436,8 @@ impl Launcher {
             let list = self.wallet_list(Path::new(""));
             println!("\nКошельки этого устройства (▶ — открыт сейчас):");
             Self::print_wallets(&list);
-            match ui.menu("Кошельки", &[("1", "Переименовать"), ("2", "Синхронизация кошелька: вкл/выкл"), ("3", "Убрать из списка (файл остаётся)"), ("4", "Синхронизировать с другим устройством"), ("0", "Назад")])?.as_str() {
+            match ui.menu("Кошельки", &[("1", "Переименовать"), ("2", "Синхронизация кошелька: вкл/выкл"), ("3", "Убрать из списка (файл остаётся)"), ("4", "Синхронизировать с другим устройством"), ("5", "Создать новый кошелёк"), ("6", "Добавить кошелёк из файла"), ("7", "Восстановить кошелёк по 12 словам"), ("0", "Назад")])?.as_str() {
+                c @ ("5" | "6" | "7") => self.add_wallet(ui, c)?,
                 c @ ("1" | "2" | "3") => {
                     let n = ui.ask("Номер кошелька: ")?;
                     let Some(w) = n.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) else {
@@ -462,6 +463,31 @@ impl Launcher {
         }
     }
 
+    /// Создать или добавить кошелёк из меню «Кошельки»: он попадает в список и становится открытым.
+    /// Не вышло — остаётся прежний.
+    fn add_wallet(&mut self, ui: &mut Ui, how: &str) -> Result<(), Quit> {
+        let old = self.wallet.take();
+        let res = match how {
+            "5" => self.create(ui, false),
+            "7" => self.create(ui, true),
+            _ => {
+                let last = self.last_wallet();
+                self.unlock(ui, &last)
+            }
+        };
+        match (self.wallet.is_some(), old) {
+            (true, Some(o)) => {
+                o.close("quit");
+                if self.miner.call("stats").get("running") == "true" {
+                    println!("  Майнинг идёт на прежний кошелёк — чтобы майнить на этот, выключите и включите его.");
+                }
+            }
+            (false, o) => self.wallet = o,
+            (true, None) => {}
+        }
+        res
+    }
+
     fn wallet(&mut self) -> &mut App {
         self.wallet.as_mut().expect("вход выполнен")
     }
@@ -483,10 +509,20 @@ impl Launcher {
         )
     }
 
+    /// «Cynix 0.1.2-testnet — тестовая сеть»: сразу видно версию и что монеты тестовые.
+    fn title(net: &str) -> String {
+        let what = match net {
+            "testnet" => "тестовая сеть",
+            "regtest" => "локальная сеть для проверок",
+            _ => net,
+        };
+        format!("Cynix {} — {what}", env!("CARGO_PKG_VERSION"))
+    }
+
     fn main_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             println!("\n{}", self.header());
-            match ui.menu("Главное меню", &[("1", "Кошелёк"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Выйти из кошелька (сменить)"), ("5", "Кошельки и синхронизация устройств"), ("0", "Закрыть программу")])?.as_str() {
+            match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Кошелёк"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Выйти из кошелька (сменить)"), ("5", "Кошельки и синхронизация устройств"), ("0", "Закрыть программу")])?.as_str() {
                 "5" => self.wallets_menu(ui)?,
                 "1" => self.wallet_menu(ui)?,
                 "2" => self.mining_menu(ui)?,
