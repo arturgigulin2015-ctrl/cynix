@@ -7,7 +7,12 @@ use std::io::Write;
 
 fn main() {
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
-    let exe = |name: &str| dir.join("programs").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    // В сборке программы лежат в programs/; в папке разработчика (target/release) — рядом.
+    let exe = |name: &str| {
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let packed = dir.join("programs").join(&file);
+        if packed.exists() { packed } else { dir.join(file) }
+    };
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mode = match args.iter().position(|a| a == "--mode") {
         Some(i) if i + 1 < args.len() => {
