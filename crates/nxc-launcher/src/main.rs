@@ -2,7 +2,7 @@
 //! запускает узел, кошелёк и майнер (режим `--app`) и ведёт по меню с номерами.
 //!
 //! ```text
-//! nxc-launcher [--net regtest|testnet] [--dir ПАПКА] [--peer host:port]... [--listen host:port]
+//! nxc-launcher [--mode terminal|window] [--net testnet|regtest] [--dir ПАПКА] [--peer host:port]... [--listen host:port]
 //! ```
 //! Папка по умолчанию — `~/.cynix/<сеть>`: там цепь, журналы программ, кошелёк и `launcher.conf`
 //! (путь последнего кошелька). Программы ищутся рядом с лаунчером.
@@ -753,16 +753,44 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+/// Вопрос при каждом запуске (J-082): терминал или окно. `--mode terminal|window` — без вопроса.
+/// Окно (`cynix-app` рядом) запускается вместо меню; пока его нет — работаем в терминале.
+fn choose_mode(bin: &Path, mode: Option<String>, args: &[String]) {
+    let mode = mode.unwrap_or_else(|| {
+        println!("Cynix — how do you want to run it?");
+        println!("  1) Terminal — no graphical interface (for example, on a server)");
+        println!("  2) Graphical interface");
+        print!("Choice [1]: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if line.trim() == "2" { "window".into() } else { "terminal".into() }
+    });
+    if mode != "window" {
+        return;
+    }
+    let window = bin.join(format!("cynix-app{}", std::env::consts::EXE_SUFFIX));
+    if !window.exists() {
+        println!("The graphical interface is not ready yet — starting the terminal version.");
+        return;
+    }
+    match std::process::Command::new(&window).args(args).status() {
+        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+        Err(e) => println!("cannot start the window ({e}) — starting the terminal version."),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let net = get("--net").unwrap_or_else(|| "regtest".into());
+    let bin = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    choose_mode(&bin, get("--mode"), &args);
+    let net = get("--net").unwrap_or_else(|| "testnet".into());
     if !matches!(net.as_str(), "regtest" | "testnet") {
         fail("сеть: regtest или testnet");
     }
     let dir = get("--dir").map_or_else(|| expand(&format!("~/.cynix/{net}")), |d| expand(&d));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&format!("папка {}: {e}", dir.display())));
-    let bin = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let listen = get("--listen").unwrap_or_else(|| if net == "regtest" { "127.0.0.1:19400".into() } else { "0.0.0.0:9333".into() });
     let port = listen.rsplit_once(':').map_or("19400", |(_, p)| p);
     let node_addr = format!("127.0.0.1:{port}");
