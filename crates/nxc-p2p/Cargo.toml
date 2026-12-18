@@ -1,0 +1,13 @@
+[package]
+name = "nxc-p2p"
+description = "Правила сети Cynix без сокетов: выбор пиров по подсетям, ограничение частоты сообщений, запрет отката версии."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+
+[lints]
+workspace = true

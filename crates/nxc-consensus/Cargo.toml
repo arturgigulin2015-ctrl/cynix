@@ -1,0 +1,9 @@
+[package]
+name = "nxc-consensus"
+description = "Чистые правила консенсуса Cynix: эмиссия, распределение, залог, голосование. Без ввода-вывода."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

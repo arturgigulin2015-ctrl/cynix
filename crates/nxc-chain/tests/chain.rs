@@ -1,0 +1,608 @@
+//! Проверки этапа 2 на настоящей цепи: созревание награды, реорганизации, двойная трата,
+//! невалидные блоки, переполненный блок, одинаковый `state_root` на всех платформах.
+
+use nxc_chain::{Accepted, Block, BlockError, Chain, Transfer, TxError};
+use nxc_consensus::algo::Algo;
+use nxc_consensus::fee::required_fee;
+use nxc_consensus::params::REGTEST;
+use nxc_crypto::{Keypair, PublicKey};
+
+const T0: u64 = 1_700_000_000;
+
+fn key(i: u8) -> Keypair {
+    Keypair::from_secret(&[i; 32])
+}
+
+/// Найти следующий блок: шаблон на вершине, метка = родитель + 120 с.
+fn next_block(c: &mut Chain, miner: PublicKey) -> Block {
+    let h = c.height() + 1;
+    let ts = c.tip_header().timestamp + 120;
+    c.template(miner, ts, Algo::assigned(h))
+}
+
+fn mine(c: &mut Chain, miner: PublicKey, n: u64) -> Vec<Block> {
+    (0..n)
+        .map(|_| {
+            let b = next_block(c, miner);
+            assert_eq!(c.submit(b.clone(), b.header.timestamp), Ok(Accepted::Extended));
+            b
+        })
+        .collect()
+}
+
+fn feed(c: &mut Chain, blocks: &[Block]) -> Vec<Result<Accepted, BlockError>> {
+    blocks.iter().map(|b| c.submit(b.clone(), b.header.timestamp)).collect()
+}
+
+fn pay(c: &Chain, from: &Keypair, to: PublicKey, amount: u64) -> Transfer {
+    let nonce = c.state.account(&from.public()).nonce;
+    let fee = required_fee(&c.p, amount, nxc_chain::tx::TRANSFER_BASE_BYTES, c.state.globals.circulating);
+    Transfer::signed(from, c.p.chain_id, nonce, fee, to, amount, vec![])
+}
+
+fn new_chain() -> Chain {
+    Chain::new(REGTEST.clone(), T0)
+}
+
+#[test]
+fn reward_matures_after_100_blocks() {
+    let mut c = new_chain();
+    let m = key(1);
+    mine(&mut c, m.public(), 1);
+    let first_reward = c.state.maturing_for(&m.public());
+    assert!(first_reward > 0);
+    assert_eq!(c.state.account(&m.public()).balance, 0, "сразу тратить нельзя");
+    mine(&mut c, key(9).public(), 98); // высота 99
+    assert_eq!(c.state.account(&m.public()).balance, 0, "на 99-м блоке ещё рано");
+    let t = Transfer::signed(&m, c.p.chain_id, 0, c.p.min_fee, [5; 32], 1, vec![]);
+    assert_eq!(c.add_tx(t), Err(TxError::InsufficientFunds));
+    mine(&mut c, key(9).public(), 1); // высота 100 — награду блока 1 можно тратить в блоке 101
+    assert_eq!(c.state.account(&m.public()).balance, first_reward);
+    // Фонд тоже получает только созревшее.
+    assert!(c.state.account(&c.p.fund_address).balance > 0);
+}
+
+#[test]
+fn transfer_flow_and_fees() {
+    let mut c = new_chain();
+    let (a, b) = (key(1), key(2));
+    mine(&mut c, a.public(), 101);
+    let before = c.state.account(&a.public()).balance;
+    let t = pay(&c, &a, b.public(), 10 * nxc_consensus::COIN);
+    let fee = t.fee;
+    c.add_tx(t).unwrap();
+    let blk = mine(&mut c, key(9).public(), 1);
+    assert_eq!(blk[0].txs.len(), 2, "coinbase + перевод");
+    assert_eq!(c.state.account(&b.public()).balance, 10 * nxc_consensus::COIN);
+    // Созрела награда блока 2 (+), ушло 10 NXC и комиссия (−).
+    let matured = c.state.account(&a.public()).balance + 10 * nxc_consensus::COIN + fee - before;
+    assert!(matured > 0);
+    assert!(c.state.globals.burned_total > 0, "10% комиссии сожжено");
+    assert!(c.mempool.is_empty());
+}
+
+#[test]
+fn bad_transactions_rejected() {
+    let mut c = new_chain();
+    let a = key(1);
+    mine(&mut c, a.public(), 101);
+    let good = pay(&c, &a, [2; 32], 1_000);
+    let mut bad_sig = good.clone();
+    bad_sig.amount += 1;
+    assert_eq!(c.add_tx(bad_sig), Err(TxError::BadSignature));
+    let low = Transfer::signed(&a, c.p.chain_id, 0, c.p.min_fee - 1, [2; 32], 1_000, vec![]);
+    assert!(matches!(c.add_tx(low), Err(TxError::FeeTooLow { .. })));
+    let other_net = Transfer::signed(&a, c.p.chain_id + 1, 0, c.p.min_fee, [2; 32], 1_000, vec![]);
+    assert_eq!(c.add_tx(other_net), Err(TxError::WrongChain));
+    let far = Transfer::signed(&a, c.p.chain_id, 1_000, c.p.min_fee, [2; 32], 1_000, vec![]);
+    assert_eq!(c.add_tx(far), Err(TxError::NonceTooFar));
+    c.add_tx(good.clone()).unwrap();
+    mine(&mut c, key(9).public(), 1);
+    assert_eq!(c.add_tx(good), Err(TxError::StaleNonce), "повтор той же транзакции");
+}
+
+#[test]
+fn tampered_blocks_rejected() {
+    let mut c = new_chain();
+    mine(&mut c, key(1).public(), 3);
+    let good = next_block(&mut c, key(1).public());
+    let now = good.header.timestamp;
+
+    let mut b = good.clone();
+    b.header.state_root[0] ^= 1;
+    assert_eq!(c.submit(b, now), Err(BlockError::BadStateRoot));
+
+    let mut b = good.clone();
+    if let nxc_chain::Tx::Coinbase { amount, .. } = &mut b.txs[0] {
+        *amount += 1;
+    }
+    b.header.tx_root = nxc_chain::block::tx_root(&b.txs);
+    assert_eq!(c.submit(b, now), Err(BlockError::BadCoinbase), "майнер взял себе больше");
+
+    let mut b = good.clone();
+    b.header.target_rx[31] ^= 1;
+    assert_eq!(c.submit(b, now), Err(BlockError::BadTarget));
+
+    let mut b = good.clone();
+    b.header.timestamp = c.tip_header().timestamp;
+    assert!(matches!(c.submit(b, now), Err(BlockError::Timestamp(_))));
+
+    let mut b = good.clone();
+    b.header.algo = 1 - b.header.algo;
+    assert!(matches!(c.submit(b, now), Err(BlockError::Algo(_))), "чужой алгоритм до запасного выхода");
+
+    let mut b = good.clone();
+    b.txs.pop();
+    assert_eq!(c.submit(b, now), Err(BlockError::BadTxRoot));
+
+    assert_eq!(c.submit(good, now), Ok(Accepted::Extended), "настоящий блок проходит");
+}
+
+/// Две цепи с общим началом; вторая строит ветку длиннее на один блок.
+fn reorg_case(depth: u64) -> (Chain, Result<Accepted, BlockError>) {
+    let (mut a, mut b) = (new_chain(), new_chain());
+    let prefix = mine(&mut a, key(1).public(), 5);
+    feed(&mut b, &prefix);
+    mine(&mut a, key(1).public(), depth);
+    let branch = mine(&mut b, key(2).public(), depth + 1);
+    let results = feed(&mut a, &branch);
+    for r in &results[..depth as usize] {
+        assert_eq!(*r, Ok(Accepted::SideBranch), "пока ветка не тяжелее — не переключаемся");
+    }
+    (a, results.last().cloned().expect("ветка не пустая"))
+}
+
+#[test]
+fn reorg_depths_1_10_100_and_101() {
+    for depth in [1, 10, 100] {
+        let (a, last) = reorg_case(depth);
+        assert_eq!(last, Ok(Accepted::Reorg { depth }), "глубина {depth}");
+        assert_eq!(a.height(), 5 + depth + 1);
+    }
+    let (a, last) = reorg_case(101);
+    assert_eq!(last, Ok(Accepted::DeepReorgRefused { depth: 101 }), "глубже 100 — не переключаемся");
+    assert_eq!(a.height(), 5 + 101, "остались на своей цепи");
+}
+
+#[test]
+fn reorg_cancels_double_spend_and_returns_txs() {
+    let (mut a, mut b) = (new_chain(), new_chain());
+    let (payer, shop, thief, friend) = (key(1), key(2), key(3), key(4));
+    let prefix = mine(&mut a, payer.public(), 102);
+    feed(&mut b, &prefix);
+
+    // Основная цепь: платёж магазину (nonce 0) и отдельный платёж другу (nonce 1).
+    let to_shop = pay(&a, &payer, shop.public(), 5_000_000);
+    a.add_tx(to_shop.clone()).unwrap();
+    mine(&mut a, key(9).public(), 1);
+    let to_friend = pay(&a, &payer, friend.public(), 7_000_000);
+    a.add_tx(to_friend.clone()).unwrap();
+    mine(&mut a, key(9).public(), 2);
+    assert_eq!(a.state.account(&shop.public()).balance, 5_000_000);
+
+    // Тайная ветка: те же деньги (nonce 0) уходят себе, ветка на 1 блок длиннее.
+    let back_to_me = pay(&b, &payer, thief.public(), 5_000_000);
+    b.add_tx(back_to_me).unwrap();
+    let branch = mine(&mut b, key(3).public(), 4);
+    let last = feed(&mut a, &branch).pop().unwrap();
+    assert_eq!(last, Ok(Accepted::Reorg { depth: 3 }));
+
+    assert_eq!(a.state.account(&shop.public()).balance, 0, "платёж магазину отменён");
+    assert_eq!(a.state.account(&thief.public()).balance, 5_000_000);
+    assert_eq!(a.state.account(&friend.public()).balance, 0);
+    // Платёж другу (nonce 1) снова в мемпуле, платёж магазину (nonce 0) — нет: он уже невозможен.
+    assert!(a.mempool.contains(&nxc_chain::Tx::Transfer(to_friend).id()));
+    assert!(!a.mempool.contains(&nxc_chain::Tx::Transfer(to_shop).id()));
+    mine(&mut a, key(9).public(), 1);
+    assert_eq!(a.state.account(&friend.public()).balance, 7_000_000, "вернувшийся платёж прошёл");
+}
+
+#[test]
+fn reorg_removes_immature_reward() {
+    let (mut a, mut b) = (new_chain(), new_chain());
+    let prefix = mine(&mut a, key(9).public(), 3);
+    feed(&mut b, &prefix);
+    mine(&mut a, key(1).public(), 2);
+    assert!(a.state.maturing_for(&key(1).public()) > 0);
+    let branch = mine(&mut b, key(2).public(), 3);
+    feed(&mut a, &branch);
+    assert_eq!(a.state.maturing_for(&key(1).public()), 0, "награда отброшенных блоков исчезла");
+    assert!(a.state.maturing_for(&key(2).public()) > 0);
+}
+
+#[test]
+fn invalid_branch_keeps_old_chain() {
+    let (mut a, mut b) = (new_chain(), new_chain());
+    let prefix = mine(&mut a, key(1).public(), 3);
+    feed(&mut b, &prefix);
+    mine(&mut a, key(1).public(), 2);
+    let root_before = a.state.root();
+    let tip_before = a.tip();
+    let mut branch = mine(&mut b, key(2).public(), 3);
+    // Последний блок ветки испорчен внутри (state_root), но заголовок проверку проходит.
+    branch[2].header.state_root[5] ^= 1;
+    let results = feed(&mut a, &branch);
+    assert_eq!(results[2], Err(BlockError::BadStateRoot));
+    assert_eq!(a.tip(), tip_before, "вернулись на свою цепь");
+    assert_eq!(a.state.root(), root_before);
+}
+
+#[test]
+fn full_mempool_makes_block_at_most_1mb() {
+    let mut c = new_chain();
+    let rich: Vec<Keypair> = (10..50).map(key).collect();
+    for k in &rich {
+        mine(&mut c, k.public(), 1);
+    }
+    mine(&mut c, key(9).public(), 100);
+    // 40 отправителей × 64 транзакции по 419 байт (memo 256) ≈ 1.07 МБ — больше блока.
+    for k in &rich {
+        let base = c.state.account(&k.public()).nonce;
+        for n in 0..64 {
+            let t = Transfer::signed(k, c.p.chain_id, base + n, 3 * c.p.min_fee, [7; 32], 1, vec![0; 256]);
+            c.add_tx(t).unwrap();
+        }
+    }
+    let b = next_block(&mut c, key(9).public());
+    assert!(b.size() <= c.p.max_block_bytes);
+    assert!(b.size() > c.p.max_block_bytes - 500, "блок заполнен почти до конца: {}", b.size());
+    assert_eq!(c.submit(b.clone(), b.header.timestamp), Ok(Accepted::Extended));
+    assert!(!c.mempool.is_empty(), "не влезшее ждёт следующего блока");
+}
+
+#[test]
+fn memo_costs_more_and_wallet_hint_gets_in_first() {
+    let mut c = new_chain();
+    let a = key(1);
+    mine(&mut c, a.public(), 101);
+    // memo 256 байт — 415 байт, три единицы минимальной комиссии.
+    let cheap = Transfer::signed(&a, c.p.chain_id, 0, c.p.min_fee, [2; 32], 1, vec![0; 256]);
+    assert_eq!(c.add_tx(cheap), Err(TxError::FeeTooLow { required: 3 * c.p.min_fee }));
+    assert_eq!(c.suggested_fee(1, 256), 3 * c.p.min_fee, "очередь пустая — обязательная");
+}
+
+#[test]
+fn pruned_node_keeps_only_recent_blocks_in_memory() {
+    let mut p = REGTEST.clone();
+    p.history_keep_blocks = 500;
+    let (mut a, mut b) = (Chain::new(p.clone(), T0), Chain::new(p, T0));
+    b.archive = true;
+    let blocks = mine(&mut a, key(1).public(), 800);
+    feed(&mut b, &blocks);
+    assert_eq!(a.keep_blocks(), 500);
+    assert!(!a.has_body(&blocks[0].hash()), "старый блок удалён из памяти");
+    assert!(a.block_at(1).is_none());
+    assert_eq!(a.main_id(1), Some(blocks[0].hash()), "хеш основной цепи остаётся");
+    assert!(a.has_body(&blocks[799].hash()));
+    assert!(a.has_body(&blocks[800 - 500].hash()), "последние 500 хранятся");
+    assert!(!a.has_body(&blocks[800 - 501].hash()));
+    assert!(b.has_body(&blocks[0].hash()), "архив хранит всё");
+    assert!(a.stored_bytes() < b.stored_bytes());
+    assert_eq!(a.state.root(), b.state.root(), "состояние одинаковое");
+    // Реорганизация на 10 блоков на обрезанном узле работает.
+    let mut c = Chain::new(a.p.clone(), T0);
+    feed(&mut c, &blocks[..790]);
+    let branch = mine(&mut c, key(2).public(), 11);
+    assert_eq!(feed(&mut a, &branch).pop().unwrap(), Ok(Accepted::Reorg { depth: 10 }));
+}
+
+/// Узел поднимается со снимка состояния и последних блоков (J-052) и дальше живёт как раньше:
+/// то же состояние, принимает новые блоки, может откатить ветку на `max_reorg_depth`.
+#[test]
+fn chain_restores_from_snapshot_and_recent_blocks() {
+    let mut p = REGTEST.clone();
+    p.history_keep_blocks = 500;
+    let mut a = Chain::new(p.clone(), T0);
+    let (k1, k2) = (key(1), key(2));
+    mine(&mut a, k1.public(), 150);
+    for i in 0..5u64 {
+        a.add_tx(pay(&a, &k1, k2.public(), 1_000 + i)).unwrap();
+        mine(&mut a, key(3).public(), 1);
+    }
+    mine(&mut a, k1.public(), 645);
+    let (sh, bytes) = a.snapshot();
+    assert_eq!(sh, a.height() - a.p.max_reorg_depth - 1, "снимок на глубине всех отмен");
+    let ids: Vec<_> = (0..=a.height()).map(|h| a.main_id(h).unwrap()).collect();
+    let recent: Vec<_> = (0..=a.height()).filter_map(|h| a.record(h)).map(|(b, d, w)| (b.clone(), d, w)).collect();
+    assert!(recent.len() < ids.len(), "старые блоки не нужны");
+    let state = nxc_state::State::decode(&bytes).unwrap();
+    let mut r = Chain::restore(p.clone(), T0, &ids, recent.clone(), sh, state.clone()).unwrap();
+    assert_eq!(r.tip(), a.tip());
+    assert_eq!(r.state.root(), a.state.root());
+    assert_eq!(r.work(&r.tip()), a.work(&a.tip()));
+    // Дальше — одинаково: новый блок от одного принимает другой.
+    let next = mine(&mut a, k1.public(), 1);
+    assert_eq!(feed(&mut r, &next).pop().unwrap(), Ok(Accepted::Extended));
+    // Испорченный снимок не принимается.
+    let mut bad = state;
+    bad.set_account(k2.public(), nxc_state::Account { balance: 1, nonce: 0 });
+    assert!(Chain::restore(p, T0, &ids, recent, sh, bad).is_err());
+}
+
+/// Один и тот же сценарий обязан давать один и тот же `state_root` на любой платформе
+/// (x86, ARM, Windows, Linux, Android, 32 и 64 бита). Значение записано при первом прогоне.
+#[test]
+fn golden_state_root() {
+    let mut c = new_chain();
+    let (a, b) = (key(1), key(2));
+    mine(&mut c, a.public(), 101);
+    for i in 0..20u64 {
+        let t = pay(&c, &a, b.public(), 1_000_000 + i * 12_345);
+        c.add_tx(t).unwrap();
+        mine(&mut c, key(3).public(), 1);
+    }
+    let root: String = c.state.root().iter().map(|x| format!("{x:02x}")).collect();
+    assert_eq!(root, GOLDEN, "state_root отличается от записанного — правила или платформа дают другой результат");
+}
+
+const GOLDEN: &str = "18f13c2ef91a4df13a944830ce2080eca9c1d309029af284921f0469c6457a2e";
+
+#[test]
+fn compact_block_rebuilds_from_mempool() {
+    use nxc_chain::compact::CompactBlock;
+    let (mut a, mut b) = (new_chain(), new_chain());
+    let prefix = mine(&mut a, key(1).public(), 101);
+    feed(&mut b, &prefix);
+    let payer = key(1);
+    let txs: Vec<Transfer> = (0..50).map(|i| {
+        Transfer::signed(&payer, a.p.chain_id, i, a.p.min_fee * 10, [2; 32], 1_000, vec![])
+    }).collect();
+    for t in &txs {
+        a.add_tx(t.clone()).unwrap();
+    }
+    for t in &txs[..45] {
+        b.add_tx(t.clone()).unwrap(); // 5 транзакций до b не дошли
+    }
+    let block = next_block(&mut a, key(9).public());
+    let compact = CompactBlock::from_block(&block);
+    assert!(compact.size() * 10 < block.size(), "компактный блок в разы меньше");
+    let missing = compact.reconstruct(&b.mempool).expect_err("5 транзакций нет");
+    assert_eq!(missing.len(), 5);
+    let extra: Vec<nxc_chain::Tx> = missing.iter().map(|&i| nxc_chain::Tx::Transfer(txs[i].clone())).collect();
+    let rebuilt = compact.fill(&b.mempool, &extra).expect("все транзакции есть");
+    assert_eq!(rebuilt, block);
+    assert_eq!(b.submit(rebuilt, block.header.timestamp), Ok(Accepted::Extended));
+}
+
+// ---------------------------------------------------------------- реестр узлов (J-044)
+
+/// Короткие эпохи для теста: эпоха 20 блоков, ответ в блоках 1–9, залог = 1 награда.
+fn node_chain() -> Chain {
+    let mut p = REGTEST.clone();
+    p.node_epoch = 20;
+    p.proof_window = 10;
+    p.bond_unlock = 30;
+    p.history_keep_blocks = 1_000;
+    p.max_reorg_depth = 5;
+    p.bond_reward_multiple = 1;
+    Chain::new(p, T0)
+}
+
+fn node_tx(c: &Chain, k: &Keypair, op: nxc_chain::NodeOp) -> nxc_chain::NodeTx {
+    let nonce = c.state.account(&k.public()).nonce;
+    nxc_chain::NodeTx::signed(k, c.p.chain_id, nonce, c.p.min_fee * 20, op)
+}
+
+/// Ответ на проверку хранения для `node` в текущей эпохе (как его соберёт узел).
+fn proof(c: &Chain, node: &Keypair) -> nxc_chain::NodeTx {
+    let epoch = (c.height() + 1) / c.p.node_epoch;
+    let (h, seed) = c.node_challenge(epoch, &node.public()).expect("вызов есть");
+    let block = c.block_at(h).unwrap().clone();
+    let count = block.txs.len() as u64;
+    let i = u64::from_le_bytes(seed[8..16].try_into().unwrap()) % count;
+    let path = nxc_chain::block::tx_path(&block.txs, i as usize);
+    let tx = block.txs[i as usize].encode();
+    node_tx(c, node, nxc_chain::NodeOp::Proof { epoch, tx_count: count as u32, tx, path })
+}
+
+/// Домайнить до высоты `h` включительно.
+fn mine_to(c: &mut Chain, h: u64) {
+    let n = h - c.height();
+    mine(c, key(9).public(), n);
+}
+
+#[test]
+fn node_register_prove_get_paid_and_exit() {
+    use nxc_chain::{NodeError, NodeOp};
+    let mut c = node_chain();
+    let (owner, node, payout, funder) = (key(1), key(5), key(6), key(2));
+    // Владелец — не майнер: его баланс меняют только залог и комиссии.
+    mine(&mut c, funder.public(), 120);
+    c.add_tx(pay(&c, &funder, owner.public(), 500 * nxc_consensus::COIN)).unwrap();
+    mine_to(&mut c, 121);
+    let bond_expected = {
+        let before = c.state.account(&owner.public()).balance;
+        let reg = node_tx(&c, &owner, NodeOp::Register { node_key: node.public(), payout: payout.public() });
+        let fee = reg.fee;
+        c.add_tx(reg).unwrap();
+        mine(&mut c, key(9).public(), 1); // высота 122, эпоха 6
+        assert!(c.state.node(&node.public()).is_some(), "узел в реестре");
+        before - c.state.account(&owner.public()).balance - fee
+    };
+    assert!(bond_expected >= c.p.min_bond, "залог снят с баланса");
+    let again = node_tx(&c, &owner, NodeOp::Register { node_key: node.public(), payout: payout.public() });
+    assert_eq!(c.add_tx(again), Err(TxError::Node(NodeError::AlreadyRegistered)));
+    // Ключу узла — немного монет на комиссии ответов.
+    c.add_tx(pay(&c, &owner, node.public(), 10 * nxc_consensus::COIN)).unwrap();
+    mine_to(&mut c, 123);
+    assert_eq!(c.add_tx(proof(&c, &node)), Err(TxError::Node(NodeError::NotYetEligible)), "в эпохе регистрации не отвечает");
+
+    // Эпоха 7 (блоки 140–159): ответ в окне 141–149.
+    mine_to(&mut c, 140);
+    let mut bad = proof(&c, &node);
+    if let NodeOp::Proof { tx, .. } = &mut bad.op {
+        tx[0] ^= 1;
+    }
+    let bad = nxc_chain::NodeTx::signed(&node, bad.chain_id, bad.nonce, bad.fee, bad.op);
+    assert_eq!(c.add_tx(bad), Err(TxError::Node(NodeError::BadProof)), "чужая транзакция не проходит");
+    c.add_tx(proof(&c, &node)).unwrap();
+    mine_to(&mut c, 141);
+    assert!(c.state.is_proved(&node.public()));
+    assert_eq!(c.add_tx(proof(&c, &node)), Err(TxError::Node(NodeError::AlreadyProved)));
+    let pool = c.state.globals.node_pool;
+    mine_to(&mut c, 159); // последний блок эпохи — выплата
+    let paid = c.state.account(&payout.public()).balance;
+    assert!(paid >= pool, "весь пул эпохи — единственному ответившему: {paid} ≥ {pool}");
+    assert_eq!(c.state.globals.node_pool, 0, "делится без остатка на 1 узел");
+    assert!(!c.state.is_proved(&node.public()), "отметки сброшены к новой эпохе");
+
+    // Снять узел может только владелец; залог вернётся через bond_unlock блоков.
+    let stranger = node_tx(&c, &node, NodeOp::Exit { node_key: node.public() });
+    assert_eq!(c.add_tx(stranger), Err(TxError::Node(NodeError::NotOwner)));
+    c.add_tx(node_tx(&c, &owner, NodeOp::Exit { node_key: node.public() })).unwrap();
+    mine_to(&mut c, 160);
+    assert!(c.state.node(&node.public()).is_none());
+    let before = c.state.account(&owner.public()).balance;
+    let unlock = 160 + c.p.bond_unlock;
+    mine_to(&mut c, unlock);
+    assert_eq!(c.state.account(&owner.public()).balance - before, bond_expected, "залог вернулся ровно тем же");
+}
+
+#[test]
+fn silent_node_is_removed_after_three_epochs_with_bond_back() {
+    use nxc_chain::NodeOp;
+    let mut c = node_chain();
+    let (owner, node) = (key(1), key(5));
+    mine(&mut c, owner.public(), 120);
+    c.add_tx(node_tx(&c, &owner, NodeOp::Register { node_key: node.public(), payout: owner.public() })).unwrap();
+    mine_to(&mut c, 121); // эпоха 6
+    let bond = c.state.node(&node.public()).unwrap().bond;
+    mine_to(&mut c, 159); // эпоха 7 без ответа
+    assert_eq!(c.state.node(&node.public()).unwrap().missed, 1);
+    let pool = c.state.globals.node_pool;
+    assert!(pool > 0, "никто не ответил — пул копится дальше");
+    mine_to(&mut c, 199); // эпохи 8, 9
+    assert!(c.state.node(&node.public()).is_none(), "3 эпохи без ответа — узел снят");
+    let maturing = c.state.maturing_for(&owner.public());
+    assert!(maturing >= bond, "залог созревает обратно владельцу");
+}
+
+#[test]
+fn node_registry_is_undone_by_reorg() {
+    use nxc_chain::NodeOp;
+    let (mut a, mut b) = (node_chain(), node_chain());
+    let owner = key(1);
+    let prefix = mine(&mut a, owner.public(), 120);
+    feed(&mut b, &prefix);
+    a.add_tx(node_tx(&a, &owner, NodeOp::Register { node_key: key(5).public(), payout: owner.public() })).unwrap();
+    let with_node = mine(&mut a, key(9).public(), 1);
+    assert!(a.state.node(&key(5).public()).is_some());
+    // Ветка b без регистрации, но длиннее — a переключается, регистрация отменяется.
+    let longer = mine(&mut b, key(8).public(), 3);
+    for r in feed(&mut a, &longer) {
+        assert!(r.is_ok());
+    }
+    assert!(a.state.node(&key(5).public()).is_none(), "регистрация отменена вместе с блоком");
+    assert_eq!(a.state.account(&owner.public()), b.state.account(&owner.public()), "залог вернулся на баланс");
+    assert_eq!(a.state.root(), b.state.root());
+    assert!(a.mempool.len() == 1, "регистрация вернулась в мемпул: {:?}", with_node.len());
+}
+
+/// testnet: сложность всегда стартовая, даже если блоки идут каждую секунду (J-059).
+/// В regtest (как в mainnet) LWMA на такие блоки поднимает сложность.
+#[test]
+fn testnet_difficulty_is_fixed_mainnet_rules_adjust() {
+    for (p, fixed) in [(nxc_consensus::params::TESTNET.clone(), true), (REGTEST.clone(), false)] {
+        let start = p.initial_difficulty;
+        let mut c = Chain::new(p, T0);
+        for _ in 0..40 {
+            let h = c.height() + 1;
+            let b = c.template(key(1).public(), c.tip_header().timestamp + 1, Algo::assigned(h));
+            assert_eq!(c.submit(b.clone(), b.header.timestamp), Ok(Accepted::Extended));
+        }
+        let d = c.difficulties_after(&c.tip());
+        if fixed {
+            assert_eq!(d, start, "testnet — стартовая сложность");
+        } else {
+            assert!(d[0] > start[0] && d[1] > start[1], "LWMA подняла сложность: {d:?}");
+        }
+    }
+}
+
+/// Лёгкий блок перевода (SPEC 3.7, проект; только testnet, J-065): отправитель сам находит
+/// блок с маленькой работой BLAKE3; вес 0, награды нет, вся комиссия сжигается.
+#[test]
+fn light_block_carries_transfer_with_zero_weight() {
+    let mut p = nxc_consensus::params::TESTNET.clone();
+    p.light_difficulty = 64; // в тесте — мгновенно
+    let funds: &'static [([u8; 32], u64)] = Box::leak(vec![(key(1).public(), 100 * nxc_consensus::amount::COIN)].into_boxed_slice());
+    p.genesis_funds = funds;
+    let mut c = Chain::new(p.clone(), T0);
+    let mine_light = |c: &Chain, mut b: Block| {
+        while !c.light_pow_ok(&b.header) {
+            b.header.nonce += 1;
+        }
+        b
+    };
+    // Перевод без доплаты в лёгкий блок не берётся.
+    c.add_tx(pay(&c, &key(1), key(2).public(), 5 * nxc_consensus::amount::COIN)).unwrap();
+    let ts = T0 + p.light_gap_secs;
+    assert!(c.light_template(ts).is_none(), "без доплаты за срочность лёгкого блока нет");
+    // С доплатой — берётся (новый перевод с тем же nonce вытесняет старый: комиссия выше).
+    let fee = required_fee(&p, 5 * nxc_consensus::amount::COIN, nxc_chain::tx::TRANSFER_BASE_BYTES, c.state.globals.circulating) + p.light_surcharge;
+    let t = Transfer::signed(&key(1), p.chain_id, 0, fee, key(2).public(), 5 * nxc_consensus::amount::COIN, vec![]);
+    let mut c2 = Chain::new(p.clone(), T0);
+    c2.add_tx(t).unwrap();
+    let work_before = c2.work(&c2.tip());
+    let circ_before = c2.state.globals.circulating;
+    // Слишком рано после родителя — отказ.
+    let early = c2.light_template(ts - 1).unwrap();
+    let early = mine_light(&c2, early);
+    assert_eq!(c2.submit(early, ts), Err(BlockError::LightTooSoon));
+    // Вовремя — принят, вес не вырос, комиссия сожжена, деньги у получателя.
+    let b = c2.light_template(ts).unwrap();
+    let b = mine_light(&c2, b);
+    assert_eq!(b.header.algo, nxc_chain::LIGHT_ALGO);
+    assert_eq!(c2.submit(b.clone(), ts), Ok(Accepted::Extended));
+    assert_eq!(c2.work(&c2.tip()), work_before, "лёгкий блок ничего не весит");
+    assert_eq!(c2.state.account(&key(2).public()).balance, 5 * nxc_consensus::amount::COIN);
+    assert_eq!(c2.state.globals.circulating, circ_before - fee, "вся комиссия сожжена");
+    // Второй быстрый перевод того же отправителя в течение 10 минут — доплата +10% (J-066);
+    // через 10 минут — снова обычная.
+    let base = required_fee(&p, 5 * nxc_consensus::amount::COIN, nxc_chain::tx::TRANSFER_BASE_BYTES, c2.state.globals.circulating);
+    assert_eq!(c2.light_fee(&key(1).public(), 5 * nxc_consensus::amount::COIN, ts + 60), base + p.light_surcharge * 110 / 100);
+    assert_eq!(c2.light_fee(&key(1).public(), 5 * nxc_consensus::amount::COIN, ts + p.light_window_secs + 1), base + p.light_surcharge);
+    assert_eq!(c2.light_fee(&key(2).public(), 5 * nxc_consensus::amount::COIN, ts + 60), base + p.light_surcharge, "другому — без надбавки");
+    // Пустой лёгкий блок не принимается.
+    assert!(c2.light_template(ts + p.light_gap_secs).is_none());
+    let mut empty = b.clone();
+    empty.header.prev_hash = c2.tip();
+    empty.header.height += 1;
+    empty.header.timestamp = ts + p.light_gap_secs;
+    empty.txs.clear();
+    empty.header.tx_root = nxc_chain::block::tx_root(&[]);
+    let empty = mine_light(&c2, empty);
+    assert_eq!(c2.submit(empty, ts + p.light_gap_secs), Err(BlockError::LightTxs));
+    // Обычный блок майнера ложится сверху и закрепляет перевод.
+    let normal = mine(&mut c2, key(3).public(), 1);
+    assert!(c2.work(&normal[0].hash()) > work_before);
+    // Не больше 5 переводов одного отправителя в лёгком блоке (J-068).
+    let mut c3 = Chain::new(p.clone(), T0);
+    for nonce in 0..7u64 {
+        let fee = required_fee(&p, 1_000, nxc_chain::tx::TRANSFER_BASE_BYTES, c3.state.globals.circulating) + p.light_surcharge * 3;
+        c3.add_tx(Transfer::signed(&key(1), p.chain_id, nonce, fee, key(2).public(), 1_000, vec![])).unwrap();
+    }
+    let tpl = c3.light_template(ts).unwrap();
+    assert_eq!(tpl.txs.len() as u64, p.light_max_per_sender, "в заготовке — не больше 5 от одного");
+    // В mainnet лёгких блоков нет.
+    let mut m = Chain::new(nxc_consensus::params::MAINNET.clone(), T0);
+    assert!(m.light_template(T0 + 30).is_none());
+}
+
+/// У потолка 50.1 млн новых монет нет — майнеру 0.4 NXC платит фонд; монет не прибавляется (J-075).
+#[test]
+fn at_ceiling_miner_is_paid_from_fund() {
+    use nxc_consensus::emission::ceiling;
+    let mut c = new_chain();
+    let p = c.p.clone();
+    let mut g = c.state.globals;
+    g.circulating = ceiling(&p);
+    g.epoch_reward = p.tail_reward;
+    c.state.set_globals(g);
+    c.state.set_account(p.fund_address, nxc_state::Account { balance: 10 * nxc_consensus::amount::COIN, nonce: 0 });
+    let blocks = mine(&mut c, key(1).public(), 1);
+    let Some(nxc_chain::Tx::Coinbase { amount, .. }) = blocks[0].txs.first() else { panic!("нет coinbase") };
+    assert_eq!(*amount, p.ceiling_fund_reward, "майнеру — 0.4 из фонда");
+    assert_eq!(c.state.account(&p.fund_address).balance, 10 * nxc_consensus::amount::COIN - p.ceiling_fund_reward);
+    assert_eq!(c.state.globals.circulating, ceiling(&p), "монет не прибавилось");
+}

@@ -1,0 +1,1174 @@
+//! Цепь: проверка и применение блоков, выбор самой тяжёлой ветки, реорганизации.
+//!
+//! Проверка блока (SPEC 2–4):
+//! 1. Заголовок: родитель известен, высота +1, формат `version`, метка времени (3.4),
+//!    алгоритм (3.2), оба target равны рассчитанным по LWMA (3.3), размер ≤ 1 МБ, `tx_root`.
+//! 2. Транзакции поверх состояния родителя: первая — coinbase ровно на долю майнера
+//!    (награда 79% + 10% комиссий), переводы — подпись, nonce, комиссия ≥ обязательной,
+//!    баланс. Награда блока h и доли фонда тратятся начиная с блока h + `coinbase_maturity`. Сожжённое
+//!    уменьшает число монет, 12% награды копится в `node_pool`.
+//! 3. `state_root` после применения равен заголовку.
+//!
+//! Блок на чужой ветке хранится с проверенным заголовком; транзакции проверяются, когда
+//! ветка становится тяжелее и на неё переключаемся. Ветку, расходящуюся глубже
+//! `max_reorg_depth` блоков, узел сам не принимает (SPEC 4.4). При переключении
+//! транзакции из отброшенных блоков возвращаются в мемпул. Если блок новой ветки
+//! невалиден — возвращаемся на старую.
+//!
+//! Узлы (SPEC 4.2, 4.3; J-044): `NODE_REGISTER` снимает залог с баланса и вносит узел в реестр,
+//! `NODE_EXIT` снимает узел, залог созревает обратно владельцу через `bond_unlock` блоков.
+//! `NODE_PROOF` — ответ на проверку хранения: принимается во 2-м … `proof_window`-м блоке эпохи
+//! (вызов зависит от хеша 1-го блока эпохи, поэтому в нём самом ответа быть не может).
+//! На последнем блоке эпохи `node_pool` делится поровну между ответившими, остаток — дальше;
+//! кто мог ответить и не ответил `max_missed_epochs` эпох подряд — снимается с возвратом залога.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use nxc_consensus::Params;
+use nxc_consensus::algo::{Algo, AlgoError, check_algo, lwma_solvetime};
+use nxc_consensus::chainwork::{add_weight, block_weight, target_from_difficulty};
+use nxc_consensus::emission::{block_reward, ceiling_fund_payment, epoch_reward, is_reward_epoch_start};
+use nxc_consensus::fee::{FeeSplit, required_fee, split_fees};
+use nxc_consensus::bond::node_bond;
+use nxc_consensus::history::{kept_blocks, proof_heights};
+use nxc_consensus::lwma::{LwmaSample, next_difficulty};
+use nxc_consensus::split::{RewardSplit, node_epoch_payout, split_block_reward};
+use nxc_consensus::timestamp::{TimestampError, check_timestamp, median_time_past};
+use nxc_consensus::versionbits::BLOCK_FORMAT;
+use nxc_crypto::{Hash, Keypair, PublicKey, hash_parts};
+use nxc_state::{Account, Globals, NodeEntry, State, Undo};
+
+use crate::block::{Block, Header, root_from_path, tx_budget, tx_path, tx_root};
+use crate::mempool::{Mempool, MempoolError};
+use crate::tx::{LEN_PREFIX, NodeOp, NodeTx, TRANSFER_BASE_BYTES, Transfer, Tx};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockError {
+    Duplicate,
+    UnknownParent,
+    /// Родитель или сам блок уже признаны невалидными.
+    KnownInvalid,
+    BadHeight,
+    BadFormat,
+    BadAlgo,
+    Timestamp(TimestampError),
+    Algo(AlgoError),
+    BadTarget,
+    /// Работа майнера не сходится с target (или не подключена проверка там, где она обязательна).
+    BadPow,
+    TooBig,
+    BadTxRoot,
+    NoCoinbase,
+    BadCoinbase,
+    ExtraCoinbase,
+    WrongChain,
+    MemoTooLong,
+    BadSignature,
+    BadNonce { expected: u64, got: u64 },
+    FeeTooLow { required: u64, got: u64 },
+    InsufficientFunds,
+    Overflow,
+    BadStateRoot,
+    Node(NodeError),
+    /// Лёгкий блок (SPEC 3.7, проект): раньше `light_gap_secs` после родителя.
+    LightTooSoon,
+    /// Лёгкий блок с меткой впереди часов узла (не помечается невалидным — часы бывают разные).
+    LightFromFuture,
+    /// Лёгкий блок: переводов 0 или больше `light_max_txs`, или есть coinbase / транзакция узла.
+    LightTxs,
+}
+
+/// Номер «алгоритма» лёгкого блока в заголовке (SPEC 3.7, проект).
+pub const LIGHT_ALGO: u8 = 2;
+
+/// Почему транзакция узла не проходит (SPEC 4.2, 4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeError {
+    AlreadyRegistered,
+    Unknown,
+    /// Снять узел может только тот, кто внёс залог.
+    NotOwner,
+    /// Ответ не той эпохи или вне окна ответа.
+    WrongTime,
+    /// Узел зарегистрирован в этой эпохе — отвечает со следующей.
+    NotYetEligible,
+    AlreadyProved,
+    /// Истории ещё мало — вызова в эту эпоху нет.
+    NoChallenge,
+    BadProof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// Блок продолжил основную цепь.
+    Extended,
+    /// Блок на другой ветке, она легче — просто сохранён.
+    SideBranch,
+    /// Ветка стала тяжелее, переключились; `depth` — сколько блоков отменено.
+    Reorg { depth: u64 },
+    /// Ветка тяжелее, но расходится глубже `max_reorg_depth`: не переключаемся,
+    /// оператору показывается предупреждение «возможен раскол сети» (SPEC 4.4).
+    DeepReorgRefused { depth: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxError {
+    WrongChain,
+    MemoTooLong,
+    BadSignature,
+    /// nonce уже использован.
+    StaleNonce,
+    /// nonce слишком далеко впереди: такие транзакции нельзя включить, а место они занимают.
+    NonceTooFar,
+    FeeTooLow { required: u64 },
+    InsufficientFunds,
+    Mempool(MempoolError),
+    Node(NodeError),
+}
+
+struct Entry {
+    block: Block,
+    height: u64,
+    /// Сложности [RandomX, KawPoW], по которым проверен блок.
+    difficulty: [u128; 2],
+    /// Вес цепи от genesis до этого блока включительно.
+    work: u128,
+}
+
+pub struct Chain {
+    pub p: Params,
+    entries: HashMap<Hash, Entry>,
+    /// Основная цепь: хеш блока на каждой высоте.
+    main: Vec<Hash>,
+    /// Отмена последних блоков основной цепи (последний — вершина). Глубже `max_reorg_depth`
+    /// ветку не переключаем, поэтому старые отмены не нужны и удаляются (J-052).
+    undo: VecDeque<Undo>,
+    pub state: State,
+    pub mempool: Mempool,
+    invalid: HashSet<Hash>,
+    /// Архивный узел хранит тела всех блоков; обычный — только последние `history_keep_blocks`.
+    pub archive: bool,
+    stored_bytes: u64,
+    /// Проверка работы майнера (ядро майнинга `nxc-pow`). Без неё цепь принимает блоки без
+    /// работы — так моделируют сеть симулятор и тесты; узел в сети с `check_pow` обязан подключить.
+    pow: Option<Box<dyn Pow>>,
+}
+
+/// Проверка работы майнера (J-041). Реализация — в `nxc-pow`; цепь не знает алгоритмов.
+pub trait Pow: Send {
+    /// Работа заголовка сходится с его target; `seed` — ключ RandomX для этой высоты.
+    fn check(&self, header: &Header, seed: &Hash) -> bool;
+}
+
+/// Награда блока по состоянию перед ним: (награда эпохи, доли награды).
+fn reward_for(p: &Params, g: &Globals, height: u64) -> (u64, RewardSplit) {
+    let epoch = if is_reward_epoch_start(p, height) { epoch_reward(p, g.circulating) } else { g.epoch_reward };
+    (epoch, split_block_reward(p, block_reward(p, epoch, g.circulating)))
+}
+
+/// Минимальный размер перевода в блоке (длина + байты без memo).
+pub const MIN_TX_IN_BLOCK: u64 = LEN_PREFIX + TRANSFER_BASE_BYTES;
+
+/// Обязательная комиссия перевода — одно место для блока, мемпула и шаблона.
+fn required_for(p: &Params, t: &Transfer, circulating: u64) -> u64 {
+    required_fee(p, t.amount, t.size(), circulating)
+}
+
+/// Обязательная комиссия любой подписанной транзакции. У транзакций узла — только за размер.
+fn required_tx_fee(p: &Params, t: &Tx, circulating: u64) -> u64 {
+    match t {
+        Tx::Transfer(t) => required_for(p, t, circulating),
+        Tx::Node(n) => required_fee(p, 0, n.size(), circulating),
+        Tx::Coinbase { .. } => 0,
+    }
+}
+
+fn u64_at(h: &Hash, i: usize) -> u64 {
+    u64::from_le_bytes(h[i..i + 8].try_into().expect("8 байт"))
+}
+
+/// Доли награды и комиссий блока — одно место для проверки и для шаблона.
+fn payout(p: &Params, g: &Globals, height: u64, fees: u64) -> (u64, RewardSplit, FeeSplit) {
+    let (epoch, r) = reward_for(p, g, height);
+    (epoch, r, split_fees(p, fees, g.circulating))
+}
+
+impl BlockError {
+    /// Виноват ли сам заголовок (тогда блок запоминается невалидным). Не виноват:
+    /// неизвестный родитель, метка «из будущего», тело, не совпавшее с `tx_root`,
+    /// или слишком большое — иначе испорченная копия заблокировала бы настоящий блок
+    /// (CVE-2012-2459). Ошибки транзакций — тело совпало с `tx_root`, значит блок плохой.
+    const fn marks_invalid(&self) -> bool {
+        !matches!(
+            self,
+            // BadPow: подделка ничего не стоит — запоминать каждую значит дать забить память.
+            Self::UnknownParent | Self::Timestamp(TimestampError::TooFarInFuture { .. }) | Self::BadTxRoot | Self::TooBig | Self::BadPow | Self::LightFromFuture
+        )
+    }
+}
+
+impl Chain {
+    /// Новая цепь с genesis: 0 монет, стартовые сложности из параметров.
+    pub fn new(p: Params, genesis_time: u64) -> Self {
+        let mut state = State::new();
+        // Genesis задаёт награду первой эпохи: блоки 1–9 идут до первой границы эпохи (J-026).
+        // Тестовые сети могут начинаться с монетами на счетах (J-054); они входят в выпуск.
+        let mut funded = 0u64;
+        for (key, atoms) in p.genesis_funds {
+            state.set_account(*key, Account { balance: *atoms, nonce: 0 });
+            funded += atoms;
+        }
+        state.set_globals(Globals { circulating: funded, epoch_reward: epoch_reward(&p, funded), ..Globals::default() });
+        let d = p.initial_difficulty;
+        let header = Header {
+            version: BLOCK_FORMAT << 24,
+            height: 0,
+            prev_hash: [0; 32],
+            timestamp: genesis_time,
+            target_rx: target_from_difficulty(d[0]),
+            target_kp: target_from_difficulty(d[1]),
+            tx_root: tx_root(&[]),
+            state_root: state.root(),
+            algo: 0,
+            nonce: 0,
+            pow_extra: [0; 32],
+        };
+        let genesis = Block { header, txs: vec![] };
+        let id = genesis.hash();
+        let mempool = Mempool::new(p.mempool_max_bytes);
+        let mut entries = HashMap::new();
+        let stored_bytes = genesis.size();
+        entries.insert(id, Entry { block: genesis, height: 0, difficulty: d, work: block_weight(d[0], d[1]) });
+        Self { p, entries, main: vec![id], undo: VecDeque::new(), state, mempool, invalid: HashSet::new(), archive: false, stored_bytes, pow: None }
+    }
+
+    /// Подключить проверку работы майнера.
+    pub fn set_pow(&mut self, pow: Box<dyn Pow>) {
+        self.pow = Some(pow);
+    }
+
+    pub const fn has_pow(&self) -> bool {
+        self.pow.is_some()
+    }
+
+    /// Ключ RandomX для блока на высоте `height` после `prev`: хеш блока на высоте
+    /// `(height − lag − 1)` вниз до кратной `interval` (genesis в начале), на ветке этого блока.
+    pub fn rx_seed(&self, prev: &Hash, height: u64) -> Hash {
+        let (i, lag) = (self.p.rx_seed_interval, self.p.rx_seed_lag);
+        let seed_h = if height <= i + lag { 0 } else { (height - lag - 1) / i * i };
+        let mut cur = *prev;
+        while let Some(e) = self.entries.get(&cur) {
+            if e.height == seed_h {
+                return cur;
+            }
+            if self.is_main(&cur) {
+                break;
+            }
+            cur = e.block.header.prev_hash;
+        }
+        self.main_id(seed_h).unwrap_or(self.main[0])
+    }
+
+    pub fn height(&self) -> u64 {
+        self.main.len() as u64 - 1
+    }
+
+    pub fn tip(&self) -> Hash {
+        *self.main.last().expect("есть genesis")
+    }
+
+    pub fn tip_header(&self) -> &Header {
+        &self.entries[&self.tip()].block.header
+    }
+
+    /// Блок основной цепи; старше окна хранения — `None` (у обычного узла его в памяти нет).
+    pub fn block_at(&self, height: u64) -> Option<&Block> {
+        self.main.get(height as usize).and_then(|id| self.entries.get(id)).map(|e| &e.block)
+    }
+
+    /// Запись для диска: заголовок, сложности и вес цепи блока основной цепи на высоте `height`.
+    pub fn record(&self, height: u64) -> Option<(&Block, [u128; 2], u128)> {
+        let e = self.entries.get(self.main.get(height as usize)?)?;
+        Some((&e.block, e.difficulty, e.work))
+    }
+
+    /// Сколько последних блоков основной цепи держим в памяти (`history::kept_blocks`).
+    pub const fn keep_blocks(&self) -> u64 {
+        kept_blocks(&self.p)
+    }
+
+    /// Снимок состояния для диска (J-052): высота и байты состояния на глубине всех хранимых
+    /// отмен — после перезапуска реорганизация до `max_reorg_depth` блоков снова возможна.
+    pub fn snapshot(&self) -> (u64, Vec<u8>) {
+        let mut st = self.state.clone();
+        for u in self.undo.iter().rev() {
+            st.revert(u.clone());
+        }
+        (self.height() - self.undo.len() as u64, st.encode())
+    }
+
+    /// Цепь с диска (J-052): хеши основной цепи, последние блоки с их сложностями и весом,
+    /// состояние на высоте `state_height`. Блоки после снимка проверяются заново — как из сети.
+    pub fn restore(p: Params, genesis_time: u64, ids: &[Hash], recent: Vec<(Block, [u128; 2], u128)>, state_height: u64, state: State) -> Result<Self, String> {
+        let mut c = Self::new(p, genesis_time);
+        if ids.first() != Some(&c.main[0]) {
+            return Err("genesis на диске другой — это другая сеть".into());
+        }
+        let sh = usize::try_from(state_height).map_err(|_| "высота")?;
+        if sh >= ids.len() {
+            return Err("снимок выше цепи".into());
+        }
+        for (block, difficulty, work) in recent {
+            let height = block.header.height;
+            c.stored_bytes += block.size();
+            c.entries.insert(block.hash(), Entry { block, height, difficulty, work });
+        }
+        let root = c.entries.get(&ids[sh]).map(|e| e.block.header.state_root).ok_or("нет блока снимка")?;
+        c.state = state;
+        if c.state.root() != root {
+            return Err("снимок состояния не совпал с state_root".into());
+        }
+        c.main = ids[..=sh].to_vec();
+        for (h, id) in ids.iter().enumerate().skip(sh + 1) {
+            if !c.entries.contains_key(id) {
+                return Err(format!("нет блока {h}"));
+            }
+            c.connect(*id).map_err(|e| format!("блок {h} не прошёл проверку: {e:?}"))?;
+        }
+        Ok(c)
+    }
+
+    /// Байт блоков на диске: все заголовки и хранимые тела.
+    pub const fn stored_bytes(&self) -> u64 {
+        self.stored_bytes
+    }
+
+    /// Хранится ли блок в памяти. Старые блоки у обычного узла удалены (J-030, J-052).
+    pub fn has_body(&self, id: &Hash) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    /// Комиссия, которую кошелёк предлагает для перевода `amount` с memo длиной `memo_len`:
+    /// обязательная, а если очередь длиннее блока — чуть выше той, что попадёт в следующий блок.
+    pub fn suggested_fee(&self, amount: u64, memo_len: u64) -> u64 {
+        let size = TRANSFER_BASE_BYTES + memo_len;
+        let required = required_fee(&self.p, amount, size, self.state.globals.circulating);
+        self.mempool.fee_to_enter(tx_budget(self.p.max_block_bytes), size).map_or(required, |f| f.max(required))
+    }
+
+    /// Блок по хешу; старше окна хранения — `None`.
+    pub fn block(&self, id: &Hash) -> Option<&Block> {
+        self.entries.get(id).map(|e| &e.block)
+    }
+
+    /// Хеш блока основной цепи на высоте `height`.
+    pub fn main_id(&self, height: u64) -> Option<Hash> {
+        self.main.get(height as usize).copied()
+    }
+
+    pub fn work(&self, id: &Hash) -> Option<u128> {
+        self.entries.get(id).map(|e| e.work)
+    }
+
+    pub fn is_main(&self, id: &Hash) -> bool {
+        self.entries.get(id).is_some_and(|e| self.main.get(e.height as usize) == Some(id))
+    }
+
+    fn header_of(&self, id: &Hash) -> &Header {
+        &self.entries[id].block.header
+    }
+
+    /// Сложности следующего блока после `parent`: LWMA по предкам каждого алгоритма.
+    pub fn difficulties_after(&self, parent: &Hash) -> [u128; 2] {
+        if self.p.fixed_difficulty {
+            return self.p.initial_difficulty;
+        }
+        let need = usize::try_from(self.p.lwma_window).unwrap_or(usize::MAX);
+        let mut samples: [Vec<LwmaSample>; 2] = [Vec::new(), Vec::new()];
+        let mut cur = *parent;
+        loop {
+            let e = &self.entries[&cur];
+            if e.height == 0 || (samples[0].len() >= need && samples[1].len() >= need) {
+                break;
+            }
+            let h = &e.block.header;
+            let ph = self.header_of(&h.prev_hash);
+            let gp = (e.height >= 2).then(|| h.timestamp - self.header_of(&ph.prev_hash).timestamp);
+            let algo = if h.algo == 0 { Algo::RandomX } else { Algo::KawPow };
+            let solvetime = lwma_solvetime(&self.p, Algo::assigned(e.height), algo, h.timestamp - ph.timestamp, gp);
+            samples[algo as usize].push(LwmaSample { solvetime, difficulty: e.difficulty[algo as usize] });
+            cur = h.prev_hash;
+        }
+        for s in &mut samples {
+            s.reverse();
+        }
+        [next_difficulty(&self.p, Algo::RandomX, &samples[0]), next_difficulty(&self.p, Algo::KawPow, &samples[1])]
+    }
+
+    fn median_time_after(&self, parent: &Hash) -> u64 {
+        let mut stamps = Vec::new();
+        let mut cur = *parent;
+        while stamps.len() < self.p.mtp_window as usize {
+            let e = &self.entries[&cur];
+            stamps.push(e.block.header.timestamp);
+            if e.height == 0 {
+                break;
+            }
+            cur = e.block.header.prev_hash;
+        }
+        stamps.reverse();
+        median_time_past(&self.p, &stamps)
+    }
+
+    /// Проверка заголовка относительно родителя. Возвращает сложности блока.
+    fn check_header(&self, b: &Block, now: u64) -> Result<[u128; 2], BlockError> {
+        let h = &b.header;
+        if self.invalid.contains(&h.prev_hash) {
+            return Err(BlockError::KnownInvalid);
+        }
+        let parent = self.entries.get(&h.prev_hash).ok_or(BlockError::UnknownParent)?;
+        if h.height != parent.height + 1 {
+            return Err(BlockError::BadHeight);
+        }
+        if h.version >> 24 != BLOCK_FORMAT {
+            return Err(BlockError::BadFormat);
+        }
+        let parent_time = parent.block.header.timestamp;
+        if h.algo == LIGHT_ALGO && self.p.light_blocks {
+            return self.check_light(b, parent_time, now);
+        }
+        let algo = match h.algo {
+            0 => Algo::RandomX,
+            1 => Algo::KawPow,
+            _ => return Err(BlockError::BadAlgo),
+        };
+        check_timestamp(&self.p, h.timestamp, parent_time, self.median_time_after(&h.prev_hash), now)
+            .map_err(BlockError::Timestamp)?;
+        check_algo(&self.p, Algo::assigned(h.height), algo, h.timestamp - parent_time).map_err(BlockError::Algo)?;
+        let d = self.difficulties_after(&h.prev_hash);
+        if h.target_rx != target_from_difficulty(d[0]) || h.target_kp != target_from_difficulty(d[1]) {
+            return Err(BlockError::BadTarget);
+        }
+        if let Some(pow) = &self.pow
+            && !pow.check(h, &self.rx_seed(&h.prev_hash, h.height))
+        {
+            return Err(BlockError::BadPow);
+        }
+        if b.size() > self.p.max_block_bytes {
+            return Err(BlockError::TooBig);
+        }
+        if h.tx_root != tx_root(&b.txs) {
+            return Err(BlockError::BadTxRoot);
+        }
+        Ok(d)
+    }
+
+    /// Проверить перевод по текущему состоянию и применить его. `sig_ok` — подпись уже
+    /// проверена заранее (параллельно, `signatures_ok`).
+    fn apply_transfer(&mut self, t: &Transfer, circulating: u64, sig_ok: bool) -> Result<(), BlockError> {
+        if t.chain_id != self.p.chain_id {
+            return Err(BlockError::WrongChain);
+        }
+        if t.memo.len() as u64 > self.p.max_memo_bytes {
+            return Err(BlockError::MemoTooLong);
+        }
+        if !sig_ok {
+            return Err(BlockError::BadSignature);
+        }
+        let mut from = self.state.account(&t.from);
+        if t.nonce != from.nonce {
+            return Err(BlockError::BadNonce { expected: from.nonce, got: t.nonce });
+        }
+        let required = required_for(&self.p, t, circulating);
+        if t.fee < required {
+            return Err(BlockError::FeeTooLow { required, got: t.fee });
+        }
+        let total = t.amount.checked_add(t.fee).ok_or(BlockError::Overflow)?;
+        from.balance = from.balance.checked_sub(total).ok_or(BlockError::InsufficientFunds)?;
+        from.nonce += 1;
+        self.state.set_account(t.from, from);
+        let mut to = self.state.account(&t.to);
+        to.balance = to.balance.checked_add(t.amount).ok_or(BlockError::Overflow)?;
+        self.state.set_account(t.to, to);
+        Ok(())
+    }
+
+    /// Залог узла, регистрирующегося в блоке `height` (по награде этого блока, SPEC 4.2).
+    fn bond_at(&self, height: u64) -> u64 {
+        let g = &self.state.globals;
+        let (epoch, _) = reward_for(&self.p, g, height);
+        node_bond(&self.p, block_reward(&self.p, epoch, g.circulating))
+    }
+
+    /// Вызов проверки хранения узла в эпохе: (высота блока вызова, зерно). Нужен 1-й блок
+    /// эпохи в основной цепи. `None` — блока ещё нет или истории мало.
+    pub fn node_challenge(&self, epoch: u64, node_key: &PublicKey) -> Option<(u64, Hash)> {
+        let start = epoch * self.p.node_epoch;
+        let (lo, hi) = proof_heights(&self.p, start)?;
+        let seed = hash_parts(&[&self.main_id(start)?, node_key]);
+        Some((lo + u64_at(&seed, 0) % (hi - lo + 1), seed))
+    }
+
+    /// Правила транзакции узла поверх текущего состояния (без nonce, комиссии и баланса).
+    fn check_node(&self, t: &NodeTx, height: u64) -> Result<(), NodeError> {
+        match &t.op {
+            NodeOp::Register { node_key, .. } => {
+                if self.state.node(node_key).is_some() {
+                    return Err(NodeError::AlreadyRegistered);
+                }
+            }
+            NodeOp::Exit { node_key } => {
+                if self.state.node(node_key).ok_or(NodeError::Unknown)?.owner != t.from {
+                    return Err(NodeError::NotOwner);
+                }
+            }
+            NodeOp::Proof { epoch, tx_count, tx, path } => {
+                let e = self.state.node(&t.from).ok_or(NodeError::Unknown)?;
+                let pos = height % self.p.node_epoch;
+                if *epoch != height / self.p.node_epoch || pos == 0 || pos >= self.p.proof_window {
+                    return Err(NodeError::WrongTime);
+                }
+                if e.registered_epoch >= *epoch {
+                    return Err(NodeError::NotYetEligible);
+                }
+                if self.state.is_proved(&t.from) {
+                    return Err(NodeError::AlreadyProved);
+                }
+                let (h, seed) = self.node_challenge(*epoch, &t.from).ok_or(NodeError::NoChallenge)?;
+                let root = self.block_at(h).ok_or(NodeError::NoChallenge)?.header.tx_root;
+                let count = u64::from(*tx_count);
+                if count == 0 || tx.len() as u64 > self.p.max_proof_tx_bytes {
+                    return Err(NodeError::BadProof);
+                }
+                if root_from_path(tx, u64_at(&seed, 8) % count, count, path) != Some(root) {
+                    return Err(NodeError::BadProof);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_node(&mut self, t: &NodeTx, circulating: u64, sig_ok: bool, height: u64, bond: u64) -> Result<(), BlockError> {
+        if t.chain_id != self.p.chain_id {
+            return Err(BlockError::WrongChain);
+        }
+        if !sig_ok {
+            return Err(BlockError::BadSignature);
+        }
+        let mut from = self.state.account(&t.from);
+        if t.nonce != from.nonce {
+            return Err(BlockError::BadNonce { expected: from.nonce, got: t.nonce });
+        }
+        let required = required_fee(&self.p, 0, t.size(), circulating);
+        if t.fee < required {
+            return Err(BlockError::FeeTooLow { required, got: t.fee });
+        }
+        self.check_node(t, height).map_err(BlockError::Node)?;
+        let locked = if matches!(t.op, NodeOp::Register { .. }) { bond } else { 0 };
+        let total = t.fee.checked_add(locked).ok_or(BlockError::Overflow)?;
+        from.balance = from.balance.checked_sub(total).ok_or(BlockError::InsufficientFunds)?;
+        from.nonce += 1;
+        self.state.set_account(t.from, from);
+        match &t.op {
+            NodeOp::Register { node_key, payout } => {
+                let e = NodeEntry { owner: t.from, payout: *payout, bond, registered_epoch: height / self.p.node_epoch, missed: 0 };
+                self.state.set_node(*node_key, Some(e));
+            }
+            NodeOp::Exit { node_key } => self.release_node(*node_key, height),
+            NodeOp::Proof { .. } => self.state.set_proved(t.from, true),
+        }
+        Ok(())
+    }
+
+    /// Снять узел с реестра; залог созреет владельцу через `bond_unlock` блоков.
+    fn release_node(&mut self, node_key: PublicKey, height: u64) {
+        if let Some(e) = self.state.node(&node_key) {
+            self.state.set_node(node_key, None);
+            self.state.set_proved(node_key, false);
+            self.state.add_maturing(height + self.p.bond_unlock, e.owner, e.bond);
+        }
+    }
+
+    /// Последний блок эпохи узлов: выплата ответившим поровну, учёт пропусков.
+    fn end_node_epoch(&mut self, height: u64) -> Result<(), BlockError> {
+        let epoch = height / self.p.node_epoch;
+        let proved = self.state.proved();
+        let mut g = self.state.globals;
+        let (each, rest) = node_epoch_payout(g.node_pool, proved.len() as u64);
+        for k in &proved {
+            let payout = self.state.node(k).map_or(*k, |e| e.payout);
+            let mut a = self.state.account(&payout);
+            a.balance = a.balance.checked_add(each).ok_or(BlockError::Overflow)?;
+            self.state.set_account(payout, a);
+        }
+        if !proved.is_empty() {
+            g.node_pool = rest;
+            self.state.set_globals(g);
+        }
+        let eligible: Vec<(PublicKey, NodeEntry)> =
+            self.state.nodes().filter(|(_, e)| e.registered_epoch < epoch).map(|(k, e)| (*k, *e)).collect();
+        for (k, mut e) in eligible {
+            let missed = if self.state.is_proved(&k) { 0 } else { e.missed + 1 };
+            if missed >= self.p.max_missed_epochs {
+                self.release_node(k, height);
+            } else if missed != e.missed {
+                e.missed = missed;
+                self.state.set_node(k, Some(e));
+            }
+        }
+        for k in proved {
+            self.state.set_proved(k, false);
+        }
+        Ok(())
+    }
+
+    fn apply_inner(&mut self, b: &Block, check_root: bool) -> Result<(), BlockError> {
+        let height = b.header.height;
+        let mut g = self.state.globals;
+        let circ = g.circulating;
+        let fund_before = self.state.account(&self.p.fund_address).balance;
+
+        if b.header.algo == LIGHT_ALGO {
+            return self.apply_light(b, check_root);
+        }
+        let Some(Tx::Coinbase { chain_id, height: cb_height, to: miner, amount }) = b.txs.first() else {
+            return Err(BlockError::NoCoinbase);
+        };
+        if *chain_id != self.p.chain_id || *cb_height != height {
+            return Err(BlockError::BadCoinbase);
+        }
+        let mut fees = 0u64;
+        let sigs = signatures_ok(&b.txs[1..]);
+        let bond = self.bond_at(height);
+        for (tx, sig_ok) in b.txs[1..].iter().zip(sigs) {
+            match tx {
+                Tx::Transfer(t) => {
+                    self.apply_transfer(t, circ, sig_ok)?;
+                    fees = fees.checked_add(t.fee).ok_or(BlockError::Overflow)?;
+                }
+                Tx::Node(n) => {
+                    self.apply_node(n, circ, sig_ok, height, bond)?;
+                    fees = fees.checked_add(n.fee).ok_or(BlockError::Overflow)?;
+                }
+                Tx::Coinbase { .. } => return Err(BlockError::ExtraCoinbase),
+            }
+        }
+        let (epoch, r, f) = payout(&self.p, &g, height, fees);
+        // У потолка майнеру платит фонд (по балансу фонда до блока) — монет не прибавляется.
+        let from_fund = ceiling_fund_payment(&self.p, circ, fund_before);
+        if *amount != r.miner + f.miner + from_fund {
+            return Err(BlockError::BadCoinbase);
+        }
+        if from_fund > 0 {
+            let mut fa = self.state.account(&self.p.fund_address);
+            fa.balance -= from_fund;
+            self.state.set_account(self.p.fund_address, fa);
+        }
+        let unlock = height + self.p.coinbase_maturity;
+        self.state.add_maturing(unlock, *miner, *amount);
+        self.state.add_maturing(unlock, self.p.fund_address, r.fund + f.fund);
+
+        g.epoch_reward = epoch;
+        g.circulating = (circ + r.minted()).checked_sub(f.burned).ok_or(BlockError::Overflow)?;
+        g.node_pool += r.node_pool;
+        g.burned_total += f.burned;
+        self.state.set_globals(g);
+        if height % self.p.node_epoch == self.p.node_epoch - 1 {
+            self.end_node_epoch(height)?;
+        }
+
+        // Созревшее к следующему блоку зачисляется в конце этого: состояние после блока h
+        // уже показывает деньги, которые можно тратить в блоке h + 1.
+        for (addr, amount) in self.state.take_matured(height + 1) {
+            let mut a = self.state.account(&addr);
+            a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
+            self.state.set_account(addr, a);
+        }
+
+        if check_root && self.state.root() != b.header.state_root {
+            return Err(BlockError::BadStateRoot);
+        }
+        Ok(())
+    }
+
+    /// Применить блок к состоянию (оно должно быть состоянием родителя).
+    fn apply(&mut self, b: &Block, check_root: bool) -> Result<Undo, BlockError> {
+        self.state.begin();
+        match self.apply_inner(b, check_root) {
+            Ok(()) => Ok(self.state.commit()),
+            Err(e) => {
+                self.state.abort();
+                Err(e)
+            }
+        }
+    }
+
+    fn connect(&mut self, id: Hash) -> Result<(), BlockError> {
+        let block = self.entries[&id].block.clone();
+        let undo = self.apply(&block, true)?;
+        self.main.push(id);
+        self.undo.push_back(undo);
+        while self.undo.len() as u64 > self.p.max_reorg_depth + 1 {
+            self.undo.pop_front();
+        }
+        self.prune();
+        for t in &block.txs {
+            if let Some((from, _, _)) = t.signer() {
+                self.mempool.remove(&t.id());
+                let next = self.state.account(&from).nonce;
+                self.mempool.drop_stale(&from, next);
+            }
+        }
+        Ok(())
+    }
+
+    /// Убрать из памяти блок, вышедший из окна хранения (J-030, J-052): заголовки всех блоков
+    /// узел хранит на диске, в памяти остаются только хеши основной цепи. Раз в 1000 блоков —
+    /// и блоки отживших боковых веток.
+    fn prune(&mut self) {
+        let tip = self.height();
+        let keep = self.keep_blocks();
+        if self.archive || tip <= keep {
+            return;
+        }
+        let old = tip - keep;
+        if old > 0
+            && let Some(e) = self.entries.remove(&self.main[old as usize])
+        {
+            self.stored_bytes -= e.block.size();
+        }
+        if tip.is_multiple_of(1_000) {
+            let main = &self.main;
+            let mut freed = 0;
+            self.entries.retain(|id, e| {
+                let stale = e.height + self.p.max_reorg_depth < tip && main.get(e.height as usize) != Some(id);
+                if stale {
+                    freed += e.block.size();
+                }
+                !stale
+            });
+            self.stored_bytes -= freed;
+        }
+    }
+
+    fn disconnect(&mut self) -> Hash {
+        let id = self.main.pop().expect("genesis не отменяется");
+        let undo = self.undo.pop_back().expect("отмена есть: глубже max_reorg_depth не откатываем");
+        self.state.revert(undo);
+        id
+    }
+
+    /// Убрать блок и запомнить его невалидным.
+    fn forget_invalid(&mut self, id: &Hash) {
+        if let Some(e) = self.entries.remove(id) {
+            self.stored_bytes -= e.block.size();
+        }
+        self.invalid.insert(*id);
+    }
+
+    /// Принять блок из сети. `now` — часы узла.
+    pub fn submit(&mut self, block: Block, now: u64) -> Result<Accepted, BlockError> {
+        let id = block.hash();
+        if self.entries.contains_key(&id) {
+            return Err(BlockError::Duplicate);
+        }
+        if self.invalid.contains(&id) {
+            return Err(BlockError::KnownInvalid);
+        }
+        let d = match self.check_header(&block, now) {
+            Ok(d) => d,
+            Err(e) => {
+                if e.marks_invalid() {
+                    self.invalid.insert(id);
+                }
+                return Err(e);
+            }
+        };
+        let parent = block.header.prev_hash;
+        // Лёгкий блок ничего не весит (SPEC 3.7): в выборе ветки не участвует.
+        let work = if block.header.algo == LIGHT_ALGO { self.entries[&parent].work } else { add_weight(self.entries[&parent].work, block_weight(d[0], d[1])) };
+        let height = block.header.height;
+        self.stored_bytes += block.size();
+        self.entries.insert(id, Entry { block, height, difficulty: d, work });
+
+        let tip = self.tip();
+        if parent == tip {
+            if let Err(e) = self.connect(id) {
+                self.forget_invalid(&id);
+                return Err(e);
+            }
+            return Ok(Accepted::Extended);
+        }
+        if work <= self.entries[&tip].work {
+            return Ok(Accepted::SideBranch);
+        }
+
+        // Ветка тяжелее: от нового блока назад до основной цепи.
+        let mut branch = vec![id];
+        let mut cur = parent;
+        while !self.is_main(&cur) {
+            branch.push(cur);
+            cur = self.header_of(&cur).prev_hash;
+        }
+        branch.reverse();
+        let fork_height = self.entries[&cur].height;
+        let depth = self.height() - fork_height;
+        if depth > self.p.max_reorg_depth {
+            return Ok(Accepted::DeepReorgRefused { depth });
+        }
+        self.reorg(fork_height, &branch)?;
+        Ok(Accepted::Reorg { depth })
+    }
+
+    fn reorg(&mut self, fork_height: u64, branch: &[Hash]) -> Result<(), BlockError> {
+        let mut old = Vec::new();
+        while self.height() > fork_height {
+            old.push(self.disconnect());
+        }
+        for (i, id) in branch.iter().enumerate() {
+            if let Err(e) = self.connect(*id) {
+                // Невалидный блок: он и все блоки после него на этой ветке — плохие.
+                for bad in &branch[i..] {
+                    self.forget_invalid(bad);
+                }
+                for _ in 0..i {
+                    self.disconnect();
+                }
+                for id in old.iter().rev() {
+                    self.connect(*id).expect("старая ветка была валидной");
+                }
+                return Err(e);
+            }
+        }
+        // Транзакции отброшенных блоков — снова в мемпул (что уже не проходит, отсеется).
+        for id in old.iter().rev() {
+            let txs: Vec<Tx> = self.entries[id].block.txs.iter().filter(|t| t.signer().is_some()).cloned().collect();
+            for t in txs {
+                let _ = self.add_tx(t);
+            }
+        }
+        Ok(())
+    }
+
+    /// Принять транзакцию (перевод или транзакцию узла) в мемпул.
+    pub fn add_tx(&mut self, t: impl Into<Tx>) -> Result<Hash, TxError> {
+        let tx = t.into();
+        let Some((from, nonce, fee)) = tx.signer() else { return Err(TxError::WrongChain) };
+        let chain_id = match &tx {
+            Tx::Transfer(t) => t.chain_id,
+            Tx::Node(n) => n.chain_id,
+            Tx::Coinbase { chain_id, .. } => *chain_id,
+        };
+        if chain_id != self.p.chain_id {
+            return Err(TxError::WrongChain);
+        }
+        if tx.as_transfer().is_some_and(|t| t.memo.len() as u64 > self.p.max_memo_bytes) {
+            return Err(TxError::MemoTooLong);
+        }
+        let acc = self.state.account(&from);
+        if nonce < acc.nonce {
+            return Err(TxError::StaleNonce);
+        }
+        if nonce > acc.nonce + self.p.mempool_max_nonce_gap {
+            return Err(TxError::NonceTooFar);
+        }
+        let required = required_tx_fee(&self.p, &tx, self.state.globals.circulating);
+        if fee < required {
+            return Err(TxError::FeeTooLow { required });
+        }
+        let height = self.height() + 1;
+        if let Tx::Node(n) = &tx {
+            self.check_node(n, height).map_err(TxError::Node)?;
+        }
+        if nonce == acc.nonce && self.cost(&tx, self.bond_at(height)) > acc.balance {
+            return Err(TxError::InsufficientFunds);
+        }
+        if !tx.signature_ok() {
+            return Err(TxError::BadSignature);
+        }
+        self.mempool.insert(tx).map_err(TxError::Mempool)
+    }
+
+    /// Следующий nonce отправителя с учётом его транзакций, уже ждущих в мемпуле.
+    pub fn next_nonce(&self, who: &PublicKey) -> u64 {
+        let mut n = self.state.account(who).nonce;
+        while self.mempool.by_sender_nonce(who, n).is_some() {
+            n += 1;
+        }
+        n
+    }
+
+    /// Ответ на проверку хранения для узла `node` в эпохе следующего блока — узел собирает
+    /// его сам из своих блоков. `None` — сейчас не нужен (не в реестре, уже ответил, вне окна).
+    pub fn storage_proof(&self, node: &Keypair) -> Option<NodeTx> {
+        let (key, height) = (node.public(), self.height() + 1);
+        let (epoch, pos) = (height / self.p.node_epoch, height % self.p.node_epoch);
+        let e = self.state.node(&key)?;
+        if e.registered_epoch >= epoch || self.state.is_proved(&key) || pos == 0 || pos >= self.p.proof_window {
+            return None;
+        }
+        let (h, seed) = self.node_challenge(epoch, &key)?;
+        let txs = &self.block_at(h)?.txs;
+        let count = txs.len() as u64;
+        if count == 0 {
+            return None; // тело блока удалено — этот узел не хранит историю
+        }
+        let i = u64_at(&seed, 8) % count;
+        let op = NodeOp::Proof { epoch, tx_count: count as u32, tx: txs[i as usize].encode(), path: tx_path(txs, i as usize) };
+        let nonce = self.next_nonce(&key);
+        let size = NodeTx::signed(node, self.p.chain_id, nonce, 0, op.clone()).size();
+        Some(NodeTx::signed(node, self.p.chain_id, nonce, required_fee(&self.p, 0, size, self.state.globals.circulating), op))
+    }
+
+    /// Сколько транзакция снимает с баланса отправителя.
+    fn cost(&self, t: &Tx, bond: u64) -> u64 {
+        match t {
+            Tx::Transfer(t) => t.amount.saturating_add(t.fee),
+            Tx::Node(n) if matches!(n.op, NodeOp::Register { .. }) => n.fee.saturating_add(bond),
+            Tx::Node(n) => n.fee,
+            Tx::Coinbase { .. } => 0,
+        }
+    }
+
+    /// Шаблон блока на вершине основной цепи (SPEC 3.6): транзакции из мемпула по
+    /// убыванию комиссии с учётом nonce, баланса и размера. Метку и алгоритм выбирает майнер.
+    pub fn template(&mut self, miner: PublicKey, timestamp: u64, algo: Algo) -> Block {
+        // Транзакции узлов проверяются по состоянию до блока; если вместе они всё же не
+        // сходятся (редкость), блок собирается без них — переводы важнее.
+        self.build_template(miner, timestamp, algo, true, false).unwrap_or_else(|| {
+            self.build_template(miner, timestamp, algo, false, false).expect("шаблон из проверенных переводов")
+        })
+    }
+
+    /// Заготовка лёгкого блока (SPEC 3.7, проект): только переводы с доплатой за срочность,
+    /// без coinbase. `None` — лёгкие блоки выключены или подходящих переводов нет.
+    pub fn light_template(&mut self, timestamp: u64) -> Option<Block> {
+        if !self.p.light_blocks {
+            return None;
+        }
+        self.build_template([0; 32], timestamp, Algo::RandomX, false, true)
+    }
+
+    /// Сколько переводов каждого отправителя было в лёгких блоках за `light_window_secs`
+    /// до метки `ts` на ветке, кончающейся блоком `parent` (J-066).
+    fn recent_light(&self, parent: &Hash, ts: u64) -> HashMap<PublicKey, u64> {
+        let mut out = HashMap::new();
+        let from = ts.saturating_sub(self.p.light_window_secs);
+        let mut cur = *parent;
+        while let Some(e) = self.entries.get(&cur) {
+            let h = &e.block.header;
+            if e.height == 0 || h.timestamp < from {
+                break;
+            }
+            if h.algo == LIGHT_ALGO {
+                for t in &e.block.txs {
+                    if let Tx::Transfer(x) = t {
+                        *out.entry(x.from).or_insert(0) += 1;
+                    }
+                }
+            }
+            cur = h.prev_hash;
+        }
+        out
+    }
+
+    /// Доплата за срочность при `count` прошлых быстрых переводах отправителя.
+    fn light_surcharge(&self, count: u64) -> u64 {
+        let pct = 100 + self.p.light_escalation_percent.saturating_mul(count);
+        u64::try_from(u128::from(self.p.light_surcharge) * u128::from(pct) / 100).unwrap_or(u64::MAX)
+    }
+
+    /// Комиссия быстрого перевода (обычная + растущая доплата) для отправителя прямо сейчас:
+    /// считаются его переводы в лёгких блоках и уже ждущие в очереди.
+    pub fn light_fee(&self, from: &PublicKey, amount: u64, now: u64) -> u64 {
+        let recent = self.recent_light(&self.tip(), now).get(from).copied().unwrap_or(0);
+        let pending = self.mempool.count_from(from) as u64;
+        let base = required_fee(&self.p, amount, TRANSFER_BASE_BYTES, self.state.globals.circulating);
+        base + self.light_surcharge(recent + pending)
+    }
+
+    /// Работа лёгкого блока: BLAKE3 заголовка (хеш блока) не больше target лёгкой сложности.
+    pub fn light_pow_ok(&self, h: &Header) -> bool {
+        h.hash() <= target_from_difficulty(self.p.light_difficulty)
+    }
+
+    fn check_light(&self, b: &Block, parent_time: u64, now: u64) -> Result<[u128; 2], BlockError> {
+        let h = &b.header;
+        if h.timestamp < parent_time + self.p.light_gap_secs {
+            return Err(BlockError::LightTooSoon);
+        }
+        if h.timestamp > now.saturating_add(5) {
+            return Err(BlockError::LightFromFuture);
+        }
+        let d = self.difficulties_after(&h.prev_hash);
+        if h.target_rx != target_from_difficulty(d[0]) || h.target_kp != target_from_difficulty(d[1]) {
+            return Err(BlockError::BadTarget);
+        }
+        if !self.light_pow_ok(h) {
+            return Err(BlockError::BadPow);
+        }
+        if b.size() > self.p.max_block_bytes {
+            return Err(BlockError::TooBig);
+        }
+        if h.tx_root != tx_root(&b.txs) {
+            return Err(BlockError::BadTxRoot);
+        }
+        if b.txs.is_empty() || b.txs.len() as u64 > self.p.light_max_txs || !b.txs.iter().all(|t| matches!(t, Tx::Transfer(_))) {
+            return Err(BlockError::LightTxs);
+        }
+        let mut per: HashMap<PublicKey, u64> = HashMap::new();
+        for t in &b.txs {
+            if let Tx::Transfer(x) = t {
+                let n = per.entry(x.from).or_insert(0);
+                *n += 1;
+                if *n > self.p.light_max_per_sender {
+                    return Err(BlockError::LightTxs);
+                }
+            }
+        }
+        Ok(d)
+    }
+
+    /// Лёгкий блок: переводы с доплатой, вся комиссия сжигается, награды нет; созревание
+    /// и конец эпохи узлов — как у обычного блока той же высоты.
+    fn apply_light(&mut self, b: &Block, check_root: bool) -> Result<(), BlockError> {
+        let height = b.header.height;
+        let mut g = self.state.globals;
+        let circ = g.circulating;
+        let mut fees = 0u64;
+        let sigs = signatures_ok(&b.txs);
+        let mut count = self.recent_light(&b.header.prev_hash, b.header.timestamp);
+        for (tx, sig_ok) in b.txs.iter().zip(sigs) {
+            let Tx::Transfer(t) = tx else { return Err(BlockError::LightTxs) };
+            let k = count.entry(t.from).or_insert(0);
+            let required = required_for(&self.p, t, circ) + self.light_surcharge(*k);
+            *k += 1;
+            if t.fee < required {
+                return Err(BlockError::FeeTooLow { required, got: t.fee });
+            }
+            self.apply_transfer(t, circ, sig_ok)?;
+            fees = fees.checked_add(t.fee).ok_or(BlockError::Overflow)?;
+        }
+        let (epoch, _, _) = payout(&self.p, &g, height, 0);
+        g.epoch_reward = epoch;
+        g.circulating = circ.checked_sub(fees).ok_or(BlockError::Overflow)?;
+        g.burned_total += fees;
+        self.state.set_globals(g);
+        if height % self.p.node_epoch == self.p.node_epoch - 1 {
+            self.end_node_epoch(height)?;
+        }
+        for (addr, amount) in self.state.take_matured(height + 1) {
+            let mut a = self.state.account(&addr);
+            a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
+            self.state.set_account(addr, a);
+        }
+        if check_root && self.state.root() != b.header.state_root {
+            return Err(BlockError::BadStateRoot);
+        }
+        Ok(())
+    }
+
+    fn build_template(&mut self, miner: PublicKey, timestamp: u64, algo: Algo, with_nodes: bool, light: bool) -> Option<Block> {
+        let tip = self.tip();
+        let height = self.height() + 1;
+        let d = self.difficulties_after(&tip);
+        let circ = self.state.globals.circulating;
+        let bond = self.bond_at(height);
+
+        let mut budget = tx_budget(self.p.max_block_bytes);
+        let mut accounts: HashMap<PublicKey, Account> = HashMap::new();
+        let mut touched_nodes: HashSet<PublicKey> = HashSet::new();
+        let mut picked: Vec<Tx> = Vec::new();
+        let mut fees = 0u64;
+        let mut light_count = if light { self.recent_light(&tip, timestamp) } else { HashMap::new() };
+        let mut in_block: HashMap<PublicKey, u64> = HashMap::new();
+        for (_, first) in self.mempool.by_priority() {
+            if budget < MIN_TX_IN_BLOCK || (light && picked.len() as u64 >= self.p.light_max_txs) {
+                break;
+            }
+            let Some((sender, _, _)) = first.signer() else { continue };
+            // Берём транзакцию и сразу следующие по nonce того же отправителя. Уже взятые
+            // пропускаются сами: их nonce меньше текущего у отправителя.
+            let mut next = Some(first);
+            while let Some(t) = next.take() {
+                let Some((_, nonce, fee)) = t.signer() else { break };
+                let acc = accounts.entry(sender).or_insert_with(|| self.state.account(&sender));
+                let size = LEN_PREFIX + t.size();
+                let total = self.cost(t, bond);
+                let surcharge = if light { self.light_surcharge(light_count.get(&sender).copied().unwrap_or(0)) } else { 0 };
+                let light_full = light
+                    && (picked.len() as u64 >= self.p.light_max_txs
+                        || !matches!(t, Tx::Transfer(_))
+                        || in_block.get(&sender).copied().unwrap_or(0) >= self.p.light_max_per_sender);
+                if light_full || nonce != acc.nonce || total > acc.balance || fee < required_tx_fee(&self.p, t, circ) + surcharge || size > budget {
+                    break;
+                }
+                if let Tx::Node(n) = t {
+                    let key = match &n.op {
+                        NodeOp::Register { node_key, .. } | NodeOp::Exit { node_key } => *node_key,
+                        NodeOp::Proof { .. } => n.from,
+                    };
+                    if !with_nodes || self.check_node(n, height).is_err() || !touched_nodes.insert(key) {
+                        break;
+                    }
+                }
+                if light {
+                    *light_count.entry(sender).or_insert(0) += 1;
+                    *in_block.entry(sender).or_insert(0) += 1;
+                }
+                acc.balance -= total;
+                acc.nonce += 1;
+                budget -= size;
+                fees += fee;
+                picked.push(t.clone());
+                next = self.mempool.by_sender_nonce(&sender, acc.nonce).map(|(_, x)| x);
+            }
+        }
+
+        let txs = if light {
+            if picked.is_empty() {
+                return None;
+            }
+            picked
+        } else {
+            let (_, r, f) = payout(&self.p, &self.state.globals, height, fees);
+            let from_fund = ceiling_fund_payment(&self.p, circ, self.state.account(&self.p.fund_address).balance);
+            let mut txs = vec![Tx::Coinbase { chain_id: self.p.chain_id, height, to: miner, amount: r.miner + f.miner + from_fund }];
+            txs.extend(picked);
+            txs
+        };
+        let header = Header {
+            version: BLOCK_FORMAT << 24,
+            height,
+            prev_hash: tip,
+            timestamp,
+            target_rx: target_from_difficulty(d[0]),
+            target_kp: target_from_difficulty(d[1]),
+            tx_root: tx_root(&txs),
+            state_root: [0; 32],
+            algo: if light { LIGHT_ALGO } else { algo as u8 },
+            nonce: 0,
+            pow_extra: [0; 32],
+        };
+        let mut block = Block { header, txs };
+        let undo = self.apply(&block, false).ok()?;
+        block.header.state_root = self.state.root();
+        self.state.revert(undo);
+        Some(block)
+    }
+}
+
+/// Подписи переводов на всех ядрах (J-040): подпись — самая дорогая часть проверки блока
+/// (~6000 штук в полном блоке), а друг от друга они не зависят. Результат — по порядку `txs`,
+/// поэтому проверка блока и её ошибки те же, что при проверке по одной.
+fn signatures_ok(txs: &[Tx]) -> Vec<bool> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = txs.len().div_ceil(threads).max(64);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = txs
+            .chunks(chunk)
+            .map(|c| s.spawn(move || c.iter().map(Tx::signature_ok).collect::<Vec<bool>>()))
+            .collect();
+        parts.into_iter().flat_map(|h| h.join().expect("поток проверки подписей")).collect()
+    })
+}

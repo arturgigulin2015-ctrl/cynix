@@ -1,0 +1,18 @@
+[package]
+name = "nxc-miner"
+description = "Майнер Cynix для процессора: шаблон от узла, все ядра, RandomX и KawPoW. Приватных ключей нет — только адрес награды."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-chain = { path = "../nxc-chain" }
+nxc-p2p = { path = "../nxc-p2p" }
+nxc-pow = { path = "../nxc-pow" }
+# Протокол пулов (stratum) — JSON-строки (J-047).
+serde_json = "1"
+
+[lints]
+workspace = true

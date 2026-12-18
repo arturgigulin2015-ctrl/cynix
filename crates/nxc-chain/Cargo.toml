@@ -1,0 +1,14 @@
+[package]
+name = "nxc-chain"
+description = "Цепь Cynix: транзакции, блоки, мемпул, проверка блока, реорганизации."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-state = { path = "../nxc-state" }
+
+[lints]
+workspace = true

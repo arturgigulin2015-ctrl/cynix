@@ -1,0 +1,860 @@
+//! Сетевой узел Cynix (J-034): обычный TCP между узлами, синхронизация блоков,
+//! рассылка блоков и транзакций, выход через Tor (SOCKS5), защита из `nxc-p2p`.
+//!
+//! ```text
+//! nxc-node [--net regtest|testnet|mainnet] [--listen 0.0.0.0:9333] [--peer host:port]...
+//!          [--socks 127.0.0.1:9050] [--data DIR] [--node-key СЛОВА] [--mine --mine-every-ms 1000 --dev-clock]
+//!          [--exit-at-height N] [--quit-after-secs S] [--app] [--no-seeds]
+//! ```
+//! Без `--peer` узел подключается к адресам из параметров сети (`seed_peers`, J-055);
+//! `--no-seeds` — не подключаться (для узла, который сам в этом списке).
+//! `--app` — узел принимает команды по строкам из окна или терминала: `status`, `peers`, `nodes`,
+//! `node_status`, `stop` (docs/APP.md, J-050). Журнал тогда идёт в stderr.
+//! `--mine` без проверки работы (PoW появится в `nxc-pow`) — только для тестовых сетей.
+//! `--dev-clock` разрешает метки из «будущего», чтобы быстро выпускать блоки по 120 с.
+//!
+//! Синхронизация (SPEC 7.2, J-038): узел шлёт самому тяжёлому пиру локатор (свои хеши назад по
+//! цепи), получает список хешей после общего блока — это план. Остальные пиры присылают свои
+//! хеши; качаем только у тех, чьи хеши совпали с планом. Недостающее режется на куски, каждому
+//! пиру выдаётся до `sync_in_flight` кусков без ожидания; кусок без движения отдаётся другому.
+
+mod fill;
+mod store;
+
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::BufReader;
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use nxc_chain::{Accepted, Block, BlockError, Chain, Tx};
+use nxc_consensus::Params;
+use nxc_consensus::algo::Algo;
+use nxc_consensus::params::{MAINNET, REGTEST, TESTNET};
+use nxc_crypto::{Hash, hash};
+use nxc_p2p::{RateLimit, Verdict};
+use nxc_pow::Pows;
+
+use nxc_p2p::proto::{MAX_LOCATOR, Msg, PROTOCOL, socks5_connect};
+
+/// Метка genesis тестовых сетей (общая у всех узлов одной сети).
+const GENESIS: u64 = 1_700_000_000;
+
+struct Peer {
+    addr: String,
+    writer: Mutex<TcpStream>,
+    height: AtomicU64,
+    work: Mutex<u128>,
+    /// До какой высоты хеши пира совпали с планом; 0 — не сверены (у пира ничего не качаем).
+    agrees_to: AtomicU64,
+}
+
+impl Peer {
+    fn send(&self, m: &Msg) {
+        let _ = m.write(&mut *self.writer.lock().expect("запись"));
+    }
+}
+
+/// Кусок `from..=end`, выданный пиру; `last` — когда от него пришёл последний блок.
+struct Range {
+    peer: u64,
+    end: u64,
+    last: Instant,
+}
+
+/// План синхронизации: хеши основной цепи самого тяжёлого пира, начиная с высоты `start`.
+struct Plan {
+    start: u64,
+    hashes: Vec<Hash>,
+    /// Следующая высота, которую отдаём в цепь (блоки подаются строго по порядку).
+    next: u64,
+    /// Первая высота, ещё не выданная ни одному пиру.
+    cursor: u64,
+    ranges: BTreeMap<u64, Range>,
+    /// Зависшие куски, ждут другого пира.
+    retry: Vec<(u64, u64)>,
+    /// Пришедшие раньше очереди: высота → (байты, пир).
+    got: HashMap<u64, (Vec<u8>, u64)>,
+    /// Кому уже послали локатор для сверки.
+    asked: HashSet<u64>,
+    /// Сколько блоков пришло от каждого пира (для отчёта).
+    served: BTreeMap<String, u64>,
+    began: Instant,
+}
+
+impl Plan {
+    fn end(&self) -> u64 {
+        self.start + self.hashes.len() as u64
+    }
+}
+
+struct Node {
+    p: Params,
+    chain: Mutex<Chain>,
+    peers: Mutex<HashMap<u64, Arc<Peer>>>,
+    next_id: AtomicU64,
+    dev_clock: bool,
+    started: Instant,
+    /// Хранение на диске (`--data`, J-052). Порядок блокировок: `chain` раньше `store`.
+    store: Mutex<Option<store::Store>>,
+    /// Порядок блокировок: `sync` раньше `chain`.
+    sync: Mutex<Option<Plan>>,
+    /// Когда последний раз просили хеши у самого тяжёлого пира (без плана).
+    asked_at: Mutex<Option<Instant>>,
+    /// Ключ полного узла (`--node-key`): узел сам отвечает на проверки хранения (J-044).
+    node_key: Option<nxc_crypto::Keypair>,
+    /// Высота, на которой последний раз пробовали ответить.
+    proved_at: AtomicU64,
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/// Режим `--app`: stdout занят ответами окну, журнал — в stderr.
+static APP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn log(msg: &str) {
+    if APP.load(Ordering::Relaxed) {
+        eprintln!("[{}] {msg}", unix_ms());
+    } else {
+        println!("[{}] {msg}", unix_ms());
+    }
+}
+
+impl Node {
+    fn now(&self) -> u64 {
+        if self.dev_clock { u64::MAX / 4 } else { (unix_ms() / 1_000) as u64 }
+    }
+
+    fn stall(&self) -> Duration {
+        Duration::from_millis(self.p.sync_stall_ms)
+    }
+
+    fn hello(&self) -> Msg {
+        let c = self.chain.lock().expect("цепь");
+        let tip = c.tip();
+        Msg::Hello { chain_id: self.p.chain_id, protocol: PROTOCOL, height: c.height(), tip, work: c.work(&tip).unwrap_or(0) }
+    }
+
+    /// Наши хеши от вершины назад: 10 подряд, дальше шаг удваивается; последний — genesis.
+    fn locator(&self) -> Msg {
+        let c = self.chain.lock().expect("цепь");
+        let (mut h, mut step, mut v) = (c.height(), 1u64, Vec::new());
+        while v.len() < MAX_LOCATOR - 1 && h > 0 {
+            v.extend(c.main_id(h));
+            if v.len() >= 10 {
+                step *= 2;
+            }
+            h = h.saturating_sub(step);
+        }
+        v.extend(c.main_id(0));
+        Msg::Locator(v)
+    }
+
+    /// Ответ на локатор: хеши нашей основной цепи после последнего общего блока.
+    fn hashes_after(&self, locator: &[Hash]) -> Msg {
+        let c = self.chain.lock().expect("цепь");
+        let fork = locator.iter().find(|id| c.is_main(id)).and_then(|id| c.block(id)).map_or(0, |b| b.header.height);
+        let last = c.height().min(fork + self.p.sync_hashes_per_reply);
+        Msg::Hashes { start: fork + 1, hashes: (fork + 1..=last).filter_map(|h| c.main_id(h)).collect() }
+    }
+
+    fn broadcast(&self, msg: &Msg, except: Option<u64>) {
+        let peers: Vec<(u64, Arc<Peer>)> = self.peers.lock().expect("пиры").iter().map(|(k, v)| (*k, v.clone())).collect();
+        for (id, peer) in peers {
+            if Some(id) != except {
+                peer.send(msg);
+            }
+        }
+    }
+
+    fn max_frame(&self) -> u32 {
+        self.p.max_block_bytes as u32 + 1_024
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<Block, String> {
+        Block::decode(bytes, self.p.max_block_bytes as usize, self.p.max_memo_bytes as usize).map_err(|e| format!("неразборчивый блок: {e:?}"))
+    }
+
+    /// Проверить блок, добавить в цепь и, если принят, дописать на диск.
+    fn submit(&self, block: Block) -> Result<Result<Accepted, BlockError>, String> {
+        let result = {
+            let mut c = self.chain.lock().expect("цепь");
+            let r = c.submit(block, self.now());
+            if matches!(r, Ok(Accepted::Extended | Accepted::Reorg { .. }))
+                && let Some(st) = self.store.lock().expect("диск").as_mut()
+            {
+                st.save(&c)?;
+            }
+            r
+        };
+        if let Ok(Accepted::Reorg { depth }) = result {
+            log(&format!("переключение на более тяжёлую ветку, отменено {depth} блоков"));
+        }
+        if let Ok(Accepted::DeepReorgRefused { depth }) = result {
+            log(&format!("ВНИМАНИЕ: более тяжёлая ветка расходится на {depth} блоков — возможен раскол сети"));
+        }
+        Ok(result)
+    }
+
+    /// Блок от пира `from` (или свой, если `None`).
+    fn on_block(&self, bytes: Vec<u8>, from: Option<(u64, &Peer)>) -> Result<(), String> {
+        let block = self.decode(&bytes)?;
+        let (height, id) = (block.header.height, block.hash());
+        if let Some((pid, peer)) = from {
+            peer.height.fetch_max(height, Ordering::Relaxed);
+            let (taken, tip) = self.take_planned(height, id, &bytes, pid, &peer.addr);
+            // План докачан — объявить соседям новую вершину, чтобы они тоже спросили хеши.
+            if let Some(tip) = tip {
+                self.broadcast(&Msg::Block(tip), Some(pid));
+            }
+            if taken {
+                return Ok(());
+            }
+        }
+        match self.submit(block)? {
+            Ok(Accepted::Extended | Accepted::Reorg { .. }) => {
+                if height.is_multiple_of(100) || from.is_none() {
+                    log(&format!("высота {height}"));
+                }
+                if from.is_some() {
+                    log(&format!("получен блок {height}"));
+                }
+                self.broadcast(&Msg::Block(bytes), from.map(|f| f.0));
+                Ok(())
+            }
+            // Не знаем родителя — значит, отстали или ушли на другую ветку: `tick` спросит хеши.
+            Ok(_) | Err(BlockError::Duplicate | BlockError::UnknownParent) => Ok(()),
+            Err(e) => Err(format!("невалидный блок {height}: {e:?}")),
+        }
+    }
+
+    /// Блок из плана синхронизации: сложить в очередь и отдать в цепь всё, что стало по порядку.
+    /// Возвращает (блок взят планом, вершина для объявления — если план докачан).
+    fn take_planned(&self, height: u64, id: Hash, bytes: &[u8], pid: u64, addr: &str) -> (bool, Option<Vec<u8>>) {
+        let mut s = self.sync.lock().expect("план");
+        let Some(plan) = s.as_mut() else { return (false, None) };
+        if height < plan.next || height >= plan.end() || plan.hashes[(height - plan.start) as usize] != id {
+            return (false, None);
+        }
+        if let Some((_, r)) = plan.ranges.range_mut(..=height).next_back().filter(|(_, r)| r.end >= height) {
+            r.last = Instant::now();
+        }
+        *plan.served.entry(addr.to_string()).or_default() += 1;
+        plan.got.insert(height, (bytes.to_vec(), pid));
+        while let Some((b, sender)) = plan.got.remove(&plan.next) {
+            let ok = self.decode(&b).and_then(|block| self.submit(block));
+            match ok {
+                Ok(Ok(_) | Err(BlockError::Duplicate)) => {
+                    plan.next += 1;
+                    if plan.next == plan.end() {
+                        return (true, Some(b));
+                    }
+                }
+                bad => {
+                    log(&format!("блок {} из плана не прошёл проверку ({bad:?}) — план отменён, отправитель отключён", plan.next));
+                    if let Some(p) = self.peers.lock().expect("пиры").get(&sender) {
+                        let _ = p.writer.lock().expect("запись").shutdown(Shutdown::Both);
+                    }
+                    *s = None;
+                    return (true, None);
+                }
+            }
+        }
+        (true, None)
+    }
+
+    /// Ответ пира на локатор: создать план или сверить с ним хеши пира.
+    fn on_hashes(&self, pid: u64, peer: &Peer, start: u64, hashes: Vec<Hash>) {
+        let mut s = self.sync.lock().expect("план");
+        match s.as_mut() {
+            None => {
+                // Пропускаем то, что у нас уже есть.
+                let known = {
+                    let c = self.chain.lock().expect("цепь");
+                    hashes.iter().take_while(|h| c.block(h).is_some()).count()
+                };
+                if known == hashes.len() {
+                    return;
+                }
+                let start = start + known as u64;
+                let hashes = hashes[known..].to_vec();
+                for p in self.peers.lock().expect("пиры").values() {
+                    p.agrees_to.store(0, Ordering::Relaxed);
+                }
+                peer.agrees_to.store(start + hashes.len() as u64 - 1, Ordering::Relaxed);
+                log(&format!("план: {} блоков с высоты {start}, по хешам пира {}", hashes.len(), peer.addr));
+                *s = Some(Plan {
+                    start,
+                    hashes,
+                    next: start,
+                    cursor: start,
+                    ranges: BTreeMap::new(),
+                    retry: Vec::new(),
+                    got: HashMap::new(),
+                    asked: HashSet::from([pid]),
+                    served: BTreeMap::new(),
+                    began: Instant::now(),
+                });
+            }
+            Some(plan) => {
+                let (lo, hi) = (start.max(plan.start), (start + hashes.len() as u64).min(plan.end()));
+                if lo >= hi {
+                    return;
+                }
+                let same = (lo..hi).all(|h| hashes[(h - start) as usize] == plan.hashes[(h - plan.start) as usize]);
+                if same {
+                    peer.agrees_to.store(hi - 1, Ordering::Relaxed);
+                    log(&format!("хеши пира {} совпали с планом до высоты {}", peer.addr, hi - 1));
+                } else {
+                    log(&format!("хеши пира {} НЕ совпали с планом — у него не качаем", peer.addr));
+                }
+            }
+        }
+    }
+
+    /// Раз в 50 мс: попросить хеши, раздать куски, забрать зависшие, закончить план.
+    fn tick(&self) {
+        let peers: Vec<(u64, Arc<Peer>)> = self.peers.lock().expect("пиры").iter().map(|(k, v)| (*k, v.clone())).collect();
+        // Отправляем после снятия блокировки плана: запись в сокет может ждать, а план нужен
+        // потоку чтения — иначе два узла, качающие друг у друга, могут застрять навсегда.
+        let mut out: Vec<(Arc<Peer>, Msg)> = Vec::new();
+        self.plan_step(&peers, &mut out);
+        self.prove_storage();
+        for (p, m) in out {
+            p.send(&m);
+        }
+    }
+
+    fn plan_step(&self, peers: &[(u64, Arc<Peer>)], out: &mut Vec<(Arc<Peer>, Msg)>) {
+        let mut s = self.sync.lock().expect("план");
+        let Some(plan) = s.as_mut() else {
+            drop(s);
+            self.ask_heaviest(peers, out);
+            return;
+        };
+        // Сверка: локатор всем пирам, у кого ещё не спрашивали.
+        if !peers.iter().all(|(id, _)| plan.asked.contains(id)) {
+            let loc = self.locator();
+            for (id, p) in peers {
+                if plan.asked.insert(*id) {
+                    out.push((p.clone(), loc.clone()));
+                }
+            }
+        }
+        // Готовые куски убрать; зависшие и брошенные (пир отключился) — в повтор.
+        let alive: HashSet<u64> = peers.iter().map(|(id, _)| *id).collect();
+        let stall = self.stall();
+        let next = plan.next;
+        let mut back = Vec::new();
+        plan.ranges.retain(|&from, r| {
+            if r.end < next {
+                return false;
+            }
+            if !alive.contains(&r.peer) || r.last.elapsed() > stall {
+                back.push((from.max(next), r.end, r.peer));
+                return false;
+            }
+            true
+        });
+        for (from, end, pid) in back {
+            let who = peers.iter().find(|(id, _)| *id == pid).map_or("отключён".into(), |(_, p)| p.addr.clone());
+            log(&format!("кусок {from}..{end} завис ({who}) — отдаю другому пиру"));
+            plan.retry.push((from, end));
+        }
+        // Раздать куски: каждому сверенному пиру — до sync_in_flight штук.
+        let senders: Vec<&(u64, Arc<Peer>)> = peers.iter().filter(|(_, p)| p.agrees_to.load(Ordering::Relaxed) >= plan.next).collect();
+        if senders.is_empty() && !plan.ranges.is_empty() {
+            return;
+        }
+        if senders.is_empty() && plan.began.elapsed() > stall {
+            log("никто из пиров не может отдать план — план отменён");
+            *s = None;
+            return;
+        }
+        let end = plan.end();
+        let left = end.saturating_sub(plan.cursor);
+        // Чем больше осталось, тем больше пиров занято сразу: кусок = остаток / число пиров.
+        let size = left.div_ceil(senders.len().max(1) as u64).clamp(1, self.p.sync_range_blocks);
+        for (id, p) in senders {
+            let agrees = p.agrees_to.load(Ordering::Relaxed);
+            while (plan.ranges.values().filter(|r| r.peer == *id).count() as u64) < self.p.sync_in_flight {
+                let pick = if let Some(i) = plan.retry.iter().position(|&(_, e)| e <= agrees) {
+                    Some(plan.retry.swap_remove(i))
+                } else if plan.cursor < end && plan.cursor <= agrees && plan.cursor < plan.next + self.p.sync_window_blocks {
+                    let e = (plan.cursor + size - 1).min(end - 1).min(agrees);
+                    let r = (plan.cursor, e);
+                    plan.cursor = e + 1;
+                    Some(r)
+                } else {
+                    None
+                };
+                let Some((from, e)) = pick else { break };
+                out.push((p.clone(), Msg::GetBlocks { from, count: (e - from + 1) as u32 }));
+                plan.ranges.insert(from, Range { peer: *id, end: e, last: Instant::now() });
+            }
+        }
+        if plan.next >= end {
+            let served: Vec<String> = plan.served.iter().map(|(a, n)| format!("{a}: {n}")).collect();
+            log(&format!(
+                "синхронизировано до {} за {} мс; блоков от пиров — {}",
+                end - 1,
+                plan.began.elapsed().as_millis(),
+                served.join(", ")
+            ));
+            *s = None;
+            // Сразу проверить, не ушла ли сеть дальше, пока качали.
+            *self.asked_at.lock().expect("время") = None;
+        }
+    }
+
+    /// Ключ узла задан и узел в реестре — раз на новой высоте попробовать ответить на проверку.
+    fn prove_storage(&self) {
+        let Some(k) = &self.node_key else { return };
+        let mut c = self.chain.lock().expect("цепь");
+        let h = c.height();
+        if self.proved_at.swap(h, Ordering::Relaxed) == h {
+            return;
+        }
+        let Some(t) = c.storage_proof(k) else { return };
+        let epoch = (h + 1) / self.p.node_epoch;
+        match c.add_tx(t.clone()) {
+            Ok(_) => {
+                drop(c);
+                log(&format!("ответ на проверку хранения эпохи {epoch} отправлен"));
+                self.broadcast(&Msg::Tx(Tx::Node(t).encode()), None);
+            }
+            Err(nxc_chain::TxError::Mempool(_)) => {} // уже ждёт в мемпуле
+            Err(e) => log(&format!("ответ на проверку хранения не принят: {e:?}")),
+        }
+    }
+
+    /// Без плана: если у кого-то цепь тяжелее или выше нашей — попросить у самого тяжёлого хеши.
+    fn ask_heaviest(&self, peers: &[(u64, Arc<Peer>)], out: &mut Vec<(Arc<Peer>, Msg)>) {
+        let (our_h, our_w) = {
+            let c = self.chain.lock().expect("цепь");
+            (c.height(), c.work(&c.tip()).unwrap_or(0))
+        };
+        let best = peers
+            .iter()
+            .map(|(_, p)| (*p.work.lock().expect("вес"), p.height.load(Ordering::Relaxed), p))
+            .filter(|(w, h, _)| *w > our_w || *h > our_h)
+            .max_by_key(|(w, h, _)| (*w, *h));
+        let Some((_, h, p)) = best else { return };
+        let mut at = self.asked_at.lock().expect("время");
+        if at.is_some_and(|t| t.elapsed() < self.stall()) {
+            return;
+        }
+        *at = Some(Instant::now());
+        log(&format!("у пира {} высота {h}, у нас {our_h} — прошу хеши", p.addr));
+        out.push(((*p).clone(), self.locator()));
+    }
+
+    fn handle(self: &Arc<Self>, stream: TcpStream) {
+        let addr = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+        let Ok(writer) = stream.try_clone() else { return };
+        let _ = stream.set_nodelay(true);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let peer = Arc::new(Peer {
+            addr: addr.clone(),
+            writer: Mutex::new(writer),
+            height: AtomicU64::new(0),
+            work: Mutex::new(0),
+            agrees_to: AtomicU64::new(0),
+        });
+        self.peers.lock().expect("пиры").insert(id, peer.clone());
+        log(&format!("подключён пир {addr}"));
+        peer.send(&self.hello());
+        peer.send(&Msg::Ping(unix_ms() as u64));
+
+        let mut reader = BufReader::new(stream);
+        let mut limit = RateLimit::new(&self.p, self.started.elapsed().as_millis() as u64);
+        let reason = loop {
+            let msg = match Msg::read(&mut reader, self.max_frame()) {
+                Ok(m) => m,
+                Err(e) => break format!("соединение закрыто: {e}"),
+            };
+            if !matches!(msg, Msg::Block(_)) && limit.on_message(&self.p, self.started.elapsed().as_millis() as u64) == Verdict::Ban {
+                break "слишком много сообщений — бан".into();
+            }
+            match msg {
+                Msg::Hello { chain_id, protocol, height, work, .. } => {
+                    if chain_id != self.p.chain_id || protocol != PROTOCOL {
+                        break "другая сеть или версия протокола".into();
+                    }
+                    peer.height.store(height, Ordering::Relaxed);
+                    *peer.work.lock().expect("вес") = work;
+                }
+                Msg::Locator(loc) => peer.send(&self.hashes_after(&loc)),
+                Msg::Hashes { start, hashes } => {
+                    if hashes.len() as u64 > self.p.sync_hashes_per_reply {
+                        break "слишком длинный список хешей".into();
+                    }
+                    self.on_hashes(id, &peer, start, hashes);
+                }
+                Msg::GetBlocks { from, count } => {
+                    let blocks: Vec<Vec<u8>> = {
+                        let c = self.chain.lock().expect("цепь");
+                        (from..from + u64::from(count).min(self.p.sync_range_blocks))
+                            .map_while(|h| c.block_at(h).filter(|b| !b.txs.is_empty()).map(Block::encode))
+                            .collect()
+                    };
+                    let mut w = peer.writer.lock().expect("запись");
+                    for b in blocks {
+                        if Msg::Block(b).write(&mut *w).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Msg::Block(bytes) => {
+                    if let Err(e) = self.on_block(bytes, Some((id, &peer))) {
+                        break e;
+                    }
+                }
+                Msg::Tx(bytes) => {
+                    let reply = match Tx::decode(&bytes, self.p.max_memo_bytes as usize) {
+                        Ok(Tx::Coinbase { .. }) => Err("coinbase нельзя прислать".into()),
+                        Ok(t) => self.chain.lock().expect("цепь").add_tx(t).map(|_| ()).map_err(|e| format!("{e:?}")),
+                        Err(e) => Err(format!("неразборчиво: {e:?}")),
+                    };
+                    if reply.is_ok() {
+                        self.broadcast(&Msg::Tx(bytes), Some(id));
+                    }
+                    peer.send(&Msg::TxReply(reply.err().unwrap_or_default()));
+                }
+                Msg::GetAccount { key, amount } => {
+                    let m = {
+                        let c = self.chain.lock().expect("цепь");
+                        let a = c.state.account(&key);
+                        Msg::Account {
+                            balance: a.balance,
+                            nonce: c.next_nonce(&key),
+                            fee: c.suggested_fee(amount, 0),
+                            height: c.height(),
+                            maturing: c.state.maturing_for(&key),
+                            unlock: c.state.next_unlock_for(&key).unwrap_or(0),
+                            light_fee: if self.p.light_blocks { c.light_fee(&key, amount, self.now()) } else { 0 },
+                            confirmed: a.nonce,
+                        }
+                    };
+                    peer.send(&m);
+                }
+                // Заготовка лёгкого блока перевода (SPEC 3.7, проект, J-065): метка — не раньше
+                // `light_gap_secs` после вершины; пустой блок в ответе — «переводов для лёгкого блока нет».
+                Msg::GetTemplate { algo: nxc_chain::LIGHT_ALGO, .. } => {
+                    let block = {
+                        let mut c = self.chain.lock().expect("цепь");
+                        let ts = self.now().max(c.tip_header().timestamp + self.p.light_gap_secs);
+                        c.light_template(ts)
+                    };
+                    peer.send(&Msg::Template { seed: [0; 32], block: block.map(|b| b.encode()).unwrap_or_default() });
+                }
+                Msg::GetTemplate { miner, algo } => {
+                    let want = match algo {
+                        0 => Some(Algo::RandomX),
+                        1 => Some(Algo::KawPow),
+                        _ => None,
+                    };
+                    let (block, seed, _) = self.template(miner, want);
+                    peer.send(&Msg::Template { seed, block: block.encode() });
+                }
+                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } => {}
+                Msg::Ping(n) => peer.send(&Msg::Pong(n)),
+                Msg::Pong(sent) => log(&format!("задержка до {addr}: {} мс туда-обратно", (unix_ms() as u64).saturating_sub(sent))),
+            }
+        };
+        self.peers.lock().expect("пиры").remove(&id);
+        log(&format!("пир {} отключён: {reason}", peer.addr));
+    }
+
+    /// Шаблон блока на вершине: (блок, ключ RandomX, вершина). Его же получают внешние майнеры.
+    /// `want` — алгоритм, который нужен майнеру: если очередь чужая, а с родителя прошло
+    /// `fallback_after` (запасной выход, SPEC 3.2), дать шаблон его алгоритма.
+    fn template(&self, miner: [u8; 32], want: Option<Algo>) -> (Block, [u8; 32], [u8; 32]) {
+        let mut c = self.chain.lock().expect("цепь");
+        let parent = c.tip_header().timestamp;
+        let mut ts = if self.dev_clock { parent + self.p.block_time_secs } else { self.now().max(parent + 1) };
+        let mut algo = Algo::assigned(c.height() + 1);
+        if let Some(w) = want
+            && w != algo
+            && self.now() >= parent + self.p.fallback_after
+        {
+            algo = w;
+            ts = ts.max(parent + self.p.fallback_after);
+        }
+        let tip = c.tip();
+        let seed = c.rx_seed(&tip, c.height() + 1);
+        (c.template(miner, ts, algo), seed, tip)
+    }
+
+    /// Майнинг. В сетях с проверкой работы — настоящая работа: RandomX (J-041) и KawPoW
+    /// (J-042, проверочный код на процессоре — медленно, для тестовых сетей).
+    fn mine(self: &Arc<Self>, every: Duration, miner: [u8; 32]) {
+        let pows = self.p.check_pow.then(Pows::default);
+        'blocks: loop {
+            std::thread::sleep(every);
+            let (mut block, seed, tip) = self.template(miner, None);
+            if let Some(pows) = &pows {
+                let started = Instant::now();
+                let mut tries = 0u64;
+                loop {
+                    let found = if block.header.algo == 0 { pows.rx.mine(&block.header, &seed, 16) } else { pows.kp.mine(&block.header, 16) };
+                    if let Some(found) = found {
+                        block.header = found;
+                        break;
+                    }
+                    tries += 16;
+                    block.header.nonce = block.header.nonce.wrapping_add(16);
+                    if self.chain.lock().expect("цепь").tip() != tip {
+                        continue 'blocks; // кто-то нашёл блок раньше — начинаем на новой вершине
+                    }
+                }
+                let name = if block.header.algo == 0 { "RandomX" } else { "KawPoW" };
+                let ms = started.elapsed().as_millis().max(1);
+                log(&format!("найден блок {name}: {tries} хешей за {ms} мс ({} хеш/с)", u128::from(tries) * 1_000 / ms));
+            }
+            if let Err(e) = self.on_block(block.encode(), None) {
+                log(&format!("свой блок не прошёл: {e}"));
+            }
+        }
+    }
+}
+
+fn connect(target: &str, socks: Option<&str>) -> std::io::Result<TcpStream> {
+    match socks {
+        Some(proxy) => {
+            let (host, port) = target.rsplit_once(':').ok_or_else(|| std::io::Error::other("адрес без порта"))?;
+            socks5_connect(proxy, host, port.parse().map_err(|_| std::io::Error::other("плохой порт"))?)
+        }
+        None => TcpStream::connect(target),
+    }
+}
+
+/// Ответ на команду окна (режим `--app`).
+fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Reply> {
+    use nxc_p2p::app::{Reply, hex};
+    let peers: Vec<Arc<Peer>> = node.peers.lock().expect("пиры").values().cloned().collect();
+    Some(match r.cmd.as_str() {
+        "status" => {
+            let syncing = node.sync.lock().expect("план").is_some();
+            let c = node.chain.lock().expect("цепь");
+            let best = peers.iter().map(|p| p.height.load(Ordering::Relaxed)).max().unwrap_or(0);
+            Reply::ok()
+                .str("network", node.p.name)
+                .num("height", c.height())
+                .str("tip", &hex(&c.tip()))
+                .num("tip_time", c.tip_header().timestamp)
+                .num("peers", peers.len() as u64)
+                .num("best_peer_height", best)
+                .bool("syncing", syncing || best > c.height())
+                .num("difficulty_rx", c.difficulties_after(&c.tip())[0])
+                .num("difficulty_kp", c.difficulties_after(&c.tip())[1])
+                .num("mempool", c.mempool.len() as u64)
+                .num("nodes", c.state.nodes().count() as u64)
+                .num("uptime", node.started.elapsed().as_secs())
+        }
+        "peers" => {
+            let list: Vec<String> = peers
+                .iter()
+                .map(|p| Reply::ok().str("addr", &p.addr).num("height", p.height.load(Ordering::Relaxed)).bool("checked", p.agrees_to.load(Ordering::Relaxed) > 0).object())
+                .collect();
+            Reply::ok().raw("peers", format!("[{}]", list.join(",")))
+        }
+        "nodes" => {
+            let c = node.chain.lock().expect("цепь");
+            let epoch = (c.height() + 1) / node.p.node_epoch;
+            let (mut total, mut proved, mut paid) = (0u64, 0u64, 0u64);
+            for (k, e) in c.state.nodes() {
+                total += 1;
+                proved += u64::from(c.state.is_proved(k));
+                paid += u64::from(e.registered_epoch < epoch);
+            }
+            Reply::ok().num("nodes", total).num("paid_this_epoch", paid).num("proved_this_epoch", proved).num("epoch", epoch)
+        }
+        "node_status" => {
+            let Some(k) = &node.node_key else {
+                return Some(Reply::ok().bool("has_key", false));
+            };
+            let key = k.public();
+            let c = node.chain.lock().expect("цепь");
+            let r = Reply::ok().bool("has_key", true).str("node_key", &nxc_crypto::wallet_keys::address(&key).to_uppercase());
+            match c.state.node(&key) {
+                None => r.bool("registered", false),
+                Some(e) => r
+                    .bool("registered", true)
+                    .num("bond", e.bond)
+                    .num("registered_epoch", e.registered_epoch)
+                    .num("missed", e.missed)
+                    .bool("proved_this_epoch", c.state.is_proved(&key))
+                    .str("payout", &nxc_crypto::wallet_keys::address(&e.payout).to_uppercase()),
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let has = |name: &str| args.iter().any(|a| a == name);
+    APP.store(has("--app"), Ordering::Relaxed);
+    let p = match get("--net").as_deref() {
+        Some("mainnet") => MAINNET.clone(),
+        Some("testnet") => TESTNET.clone(),
+        _ => REGTEST.clone(),
+    };
+    let mut p = p;
+    if has("--pow") {
+        if p.name != "regtest" {
+            eprintln!("--pow только для regtest: в testnet и mainnet проверка работы включена всегда");
+            std::process::exit(2);
+        }
+        p.check_pow = true;
+        p.initial_difficulty = [nxc_consensus::params::REGTEST_POW_DIFFICULTY; 2];
+    }
+    let dev_clock = has("--dev-clock");
+    if p.name == "mainnet" && (has("--mine") || dev_clock) {
+        eprintln!("--mine и --dev-clock только для тестовых сетей: в mainnet блоки ищет майнер (PoW)");
+        std::process::exit(2);
+    }
+    if (has("--test-funds") || has("--fill-blocks")) && p.name != "regtest" {
+        eprintln!("--test-funds и --fill-blocks только для regtest");
+        std::process::exit(2);
+    }
+    let p_for_key = p.clone();
+    let node = Arc::new(Node {
+        chain: Mutex::new(Chain::new(p.clone(), GENESIS)),
+        p,
+        peers: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(0),
+        dev_clock,
+        started: Instant::now(),
+        store: Mutex::new(None),
+        sync: Mutex::new(None),
+        asked_at: Mutex::new(None),
+        node_key: get("--node-key").map(|f| {
+            let (words, _) = nxc_wallet::read_words(&f).unwrap_or_else(|e| panic!("{e}"));
+            let w = nxc_wallet::Wallet::from_words(&p_for_key, &words, "", 0, 0).unwrap_or_else(|e| panic!("слова в {f}: {e:?}"));
+            log(&format!("ключ узла: {}", w.address.to_uppercase()));
+            w.keypair().clone()
+        }),
+        proved_at: AtomicU64::new(u64::MAX),
+    });
+    if node.p.check_pow {
+        // Сеть с проверкой работы: без неё узел принимал бы блоки без труда майнеров.
+        node.chain.lock().expect("цепь").set_pow(Box::new(Pows::default()));
+    }
+    if has("--test-funds") {
+        fill::fund(&mut node.chain.lock().expect("цепь"), &node.p);
+    }
+    if let Some(dir) = get("--data") {
+        let mut c = node.chain.lock().expect("цепь");
+        let fresh = std::mem::replace(&mut *c, Chain::new(node.p.clone(), GENESIS));
+        let pow = fresh.has_pow();
+        let (st, mut chain) = store::Store::open(&dir, fresh, GENESIS, log).unwrap_or_else(|e| {
+            eprintln!("не открыть цепь в {dir}: {e}");
+            std::process::exit(2)
+        });
+        if pow {
+            chain.set_pow(Box::new(Pows::default()));
+        }
+        log(&format!("с диска: высота {}, {} КБ на диске, {} мс", chain.height(), st.bytes() / 1_000, node.started.elapsed().as_millis()));
+        *c = chain;
+        drop(c);
+        *node.store.lock().expect("диск") = Some(st);
+    }
+    log(&format!("узел Cynix, сеть {}", node.p.name));
+    let fill_n = get("--fill-blocks").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    for round in 0..fill_n {
+        let bytes = {
+            let mut c = node.chain.lock().expect("цепь");
+            fill::fill_mempool(&mut c, &node.p, round);
+            let ts = c.tip_header().timestamp + node.p.block_time_secs;
+            let algo = Algo::assigned(c.height() + 1);
+            c.template(hash(b"fill"), ts, algo).encode()
+        };
+        log(&format!("полный блок {}: {} КБ", round + 1, bytes.len() / 1_000));
+        if let Err(e) = node.on_block(bytes, None) {
+            log(&format!("полный блок не прошёл: {e}"));
+        }
+    }
+
+    if let Some(addr) = get("--listen") {
+        let listener = TcpListener::bind(&addr).unwrap_or_else(|e| panic!("не открыть {addr}: {e}"));
+        log(&format!("слушаю {addr}"));
+        let n = node.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let n = n.clone();
+                std::thread::spawn(move || n.handle(s));
+            }
+        });
+    }
+    let socks = get("--socks");
+    // Пиры: заданные `--peer`; если их нет — адреса из параметров сети (J-055).
+    // `--no-seeds` — для самого узла из списка (иначе он подключался бы к себе).
+    let mut targets: Vec<String> = args.iter().enumerate().filter(|(_, a)| *a == "--peer").filter_map(|(i, _)| args.get(i + 1).cloned()).collect();
+    if targets.is_empty() && !has("--no-seeds") {
+        targets = node.p.seed_peers.iter().map(|s| (*s).to_string()).collect();
+    }
+    for target in targets {
+        let (n, socks) = (node.clone(), socks.clone());
+        std::thread::spawn(move || loop {
+            match connect(&target, socks.as_deref()) {
+                Ok(s) => n.handle(s),
+                Err(e) => log(&format!("не подключиться к {target}: {e}")),
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        });
+    }
+    {
+        let n = node.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(50));
+            n.tick();
+        });
+    }
+    if has("--mine") {
+        let every = Duration::from_millis(get("--mine-every-ms").and_then(|v| v.parse().ok()).unwrap_or(120_000));
+        // Адрес кошелька (m1…) — награда ему; иначе имя превращается в ключ (только для тестов).
+        let name = get("--miner").unwrap_or_else(|| "miner".into());
+        let miner = nxc_crypto::wallet_keys::parse_address(&name).unwrap_or_else(|| hash(name.as_bytes()));
+        let n = node.clone();
+        std::thread::spawn(move || n.mine(every, miner));
+    }
+
+    if has("--app") {
+        let n = node.clone();
+        let stdin = std::io::stdin();
+        nxc_p2p::app::serve("nxc-node", &["status", "peers", "nodes", "node_status", "stop"], stdin.lock(), std::io::stdout(), |r| {
+            if r.cmd == "stop" {
+                log("остановка по команде");
+                // Сначала ответ окну, потом выход; блоки уже на диске — каждый пишется при приёме.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    std::process::exit(0);
+                });
+                return Some(nxc_p2p::app::Reply::ok());
+            }
+            app_reply(&n, r)
+        });
+        return; // окно закрыло ввод — узел выходит
+    }
+    let exit_at = get("--exit-at-height").and_then(|v| v.parse::<u64>().ok());
+    let quit_after = get("--quit-after-secs").and_then(|v| v.parse::<u64>().ok());
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let h = node.chain.lock().expect("цепь").height();
+        if exit_at.is_some_and(|e| h >= e) {
+            log(&format!("достигнута высота {h} за {} мс", node.started.elapsed().as_millis()));
+            break;
+        }
+        if quit_after.is_some_and(|q| node.started.elapsed().as_secs() >= q) {
+            log(&format!("время вышло, высота {h}"));
+            break;
+        }
+    }
+}

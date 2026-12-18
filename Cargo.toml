@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/nxc-consensus", "crates/nxc-crypto", "crates/nxc-state", "crates/nxc-chain", "crates/nxc-p2p",
+    "crates/nxc-pow", "crates/nxc-miner", "crates/nxc-wallet", "crates/nxc-node", "crates/nxc-launcher", "crates/nxc-sim"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+float_arithmetic = "deny"
+
+# Криптобиблиотеки в отладочной сборке иначе в десятки раз медленнее: тесты цепи шли ~1 мин.
+[profile.dev.package."*"]
+opt-level = 3
+
+# KawPoW строит кэш эпохи (~16 МБ Keccak): без оптимизации тесты шли бы минутами.
+[profile.dev.package.nxc-pow]
+opt-level = 3

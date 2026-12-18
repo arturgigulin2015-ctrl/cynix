@@ -1,0 +1,391 @@
+//! Параметры сетей. Единственное место, где живут числа из SPEC.
+//! Код консенсуса не содержит «магических» констант — только поля `Params`.
+
+use crate::amount::COIN;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Params {
+    pub name: &'static str,
+    /// SPEC 1: входит в подпись каждой транзакции. Значения — заглушки до genesis.
+    pub chain_id: u32,
+    /// SPEC 3.4/3.5: целевое время блока, секунды.
+    pub block_time_secs: u64,
+
+    // --- Эмиссия, SPEC 3.5 ---
+    /// Жёсткий лимит монет в обращении, атомы.
+    pub supply_cap: u64,
+    /// Стартовая награда, атомы.
+    pub base_reward: u64,
+    /// Минимальная награда (хвост), атомы.
+    pub tail_reward: u64,
+    /// Полоса над лимитом, ‱ от лимита: хвостовая награда может вывести монеты за лимит; в этой
+    /// полосе доля фонда в комиссии падает до 0, сжигание растёт до максимума (J-073).
+    pub overflow_band_bps: u64,
+    /// Монеты упёрлись в потолок (выпускать некуда): майнеру столько платит фонд — не новые монеты (J-075).
+    pub ceiling_fund_reward: u64,
+    /// Шаг округления награды вниз, атомы.
+    pub reward_step: u64,
+    /// Награда фиксируется на эпоху из стольких блоков.
+    pub reward_epoch: u64,
+
+    // --- Распределение награды за блок, SPEC 4.1 (J-018) ---
+    /// Доли награды в процентах; майнер получает остаток (100 − остальные).
+    pub reward_node_percent: u64,
+    pub reward_fund_percent: u64,
+    /// Не выпускается: `circulating_supply` на эту часть не растёт.
+    pub reward_unminted_percent: u64,
+
+    // --- Комиссии, SPEC 2.4, 4.1 (J-018) ---
+    /// Минимальная комиссия транзакции, атомы.
+    pub min_fee: u64,
+    /// Минимальная комиссия берётся за каждые столько байт транзакции (J-029).
+    pub fee_size_bytes: u64,
+    /// С этой заполненности лимита (‱) регулирование идёт в полную силу (J-076: 45 млн).
+    pub fee_knee_bps: u64,
+    /// С этой заполненности (‱) регулирование начинается мягко (J-076: 40 млн).
+    pub fee_soft_knee_bps: u64,
+    /// Сколько процентов пути от «до порога» к «на лимите» проходит мягкая зона.
+    pub fee_soft_share_percent: u64,
+    /// Комиссия в сотых долях процента от суммы перевода: до порога и ровно на лимите.
+    pub fee_rate_low_bps: u64,
+    pub fee_rate_high_bps: u64,
+    /// Доля комиссии фонду, %: до порога и на лимите. Майнеру — `fee_miner_percent`, остальное сжигается.
+    pub fee_fund_low_percent: u64,
+    pub fee_fund_high_percent: u64,
+    pub fee_miner_percent: u64,
+
+    // --- Блоки и мемпул, SPEC 2.2, 2.4 (этап 2) ---
+    /// Максимальный размер блока (заголовок + транзакции), байт.
+    pub max_block_bytes: u64,
+    /// Награда (майнеру, фонду, узлам) тратится не раньше чем через столько блоков.
+    pub coinbase_maturity: u64,
+    /// Максимальная длина `memo` перевода, байт.
+    pub max_memo_bytes: u64,
+    /// Лимит мемпула, байт. При переполнении вытесняются транзакции с наименьшей комиссией.
+    pub mempool_max_bytes: u64,
+    /// Мемпул не берёт транзакцию с nonce дальше текущего больше чем на столько: такие
+    /// нельзя включить в блок, а место они занимают бесплатно (решение агента, J-026).
+    pub mempool_max_nonce_gap: u64,
+    /// `FUND_ADDRESS` (SPEC 4.1). Заглушка до genesis: настоящий адрес вписывается при запуске сети.
+    pub fund_address: [u8; 32],
+
+    // --- Узлы, SPEC 4.2 ---
+    /// Нижняя граница залога узла, атомы.
+    pub min_bond: u64,
+    /// Залог = столько наград за блок (J-025). Узлов в равновесии ~ доля узлов × блоков в году / множитель / доход.
+    pub bond_reward_multiple: u64,
+    /// SPEC 4.3: эпоха узлов, блоков. В конце эпохи `node_pool` делится поровну.
+    pub node_epoch: u64,
+    /// SPEC 4.3: ответ на проверку хранения принимается только в первых стольких блоках эпохи.
+    pub proof_window: u64,
+    /// SPEC 4.2: залог возвращается через столько блоков после выхода (~7 суток).
+    pub bond_unlock: u64,
+    /// SPEC 4.2: столько эпох подряд без ответа — узел снимается, залог возвращается.
+    pub max_missed_epochs: u64,
+    /// Транзакция в ответе узла не длиннее (самая длинная — сам ответ узла с memo-подобным телом).
+    pub max_proof_tx_bytes: u64,
+
+    // --- Временные метки, SPEC 3.4 ---
+    /// Метка блока должна быть больше медианы стольких предыдущих меток.
+    pub mtp_window: u64,
+    /// Насколько метка может опережать часы узла, секунды.
+    pub future_time_limit: u64,
+
+    // --- Запасной выход, SPEC 3.2 (J-011) ---
+    /// Через столько секунд после метки родителя блок можно найти любым алгоритмом.
+    pub fallback_after: u64,
+
+    // --- Реорганизации, SPEC 4.4 ---
+    /// Узел сам не переключается на ветку, которая расходится глубже стольких блоков.
+    pub max_reorg_depth: u64,
+    /// Полный узел хранит тела только последних стольких блоков; заголовки и состояние —
+    /// всегда (J-030). Проверка хранения узла спрашивает только из этого окна.
+    pub history_keep_blocks: u64,
+
+    // --- Сеть (политика узла, SPEC 7; J-032) ---
+    /// Исходящих пиров; не больше одного из подсети /16.
+    pub outbound_peers: u64,
+    /// В таблице известных адресов — не больше стольких из одной подсети /16: атакующий с
+    /// тысячами адресов в немногих подсетях не вытесняет честных (как addrman в Bitcoin).
+    pub addrs_per_group: u64,
+    /// Сообщений в секунду от одного пира и запас на всплеск; сверх — сообщение отбрасывается.
+    pub msg_rate_per_sec: u64,
+    pub msg_burst: u64,
+    /// Пир, превысивший лимит столько раз подряд, отключается.
+    pub msg_strikes_to_ban: u64,
+
+    // --- Кошелёк, SPEC 1 (J-043) ---
+    /// `coin_type` в пути ключей `m/44'/coin_type'/account'/0'/index'`.
+    pub wallet_coin_type: u32,
+
+    // --- Работа майнера, SPEC 3.2 (J-041) ---
+    /// Узел обязан проверять работу майнера (RandomX/KawPoW). В regtest выключено: блоки без работы.
+    pub check_pow: bool,
+    /// Ключ RandomX — хеш блока на высоте, кратной стольким блокам…
+    pub rx_seed_interval: u64,
+    /// …взятого с отставанием на столько блоков (как в Monero: ключ известен заранее).
+    pub rx_seed_lag: u64,
+
+    // --- Синхронизация, SPEC 7.2 (J-038) ---
+    /// Блоков в одном куске, который просят у одного пира.
+    pub sync_range_blocks: u64,
+    /// Кусков, запрошенных у одного пира без ожидания ответа.
+    pub sync_in_flight: u64,
+    /// Качаем не дальше стольких блоков вперёд от последнего принятого: ограничивает память
+    /// (полные блоки 1 МБ → не больше ~1 ГБ в очереди).
+    pub sync_window_blocks: u64,
+    /// Хешей в одном ответе на локатор.
+    pub sync_hashes_per_reply: u64,
+    /// Кусок без нового блока дольше стольких мс отдаётся другому пиру (SPEC 7.3, Tor).
+    pub sync_stall_ms: u64,
+
+    // --- Сложность, SPEC 3.3 ---
+    /// Окно LWMA: столько последних блоков ЭТОГО алгоритма.
+    pub lwma_window: u64,
+    /// Окно по обстановке (J-022): смотрим среднее время решения последних стольких блоков алгоритма.
+    pub lwma_trigger_blocks: u64,
+    /// Блоки медленные (майнеры ушли): среднее ≥ `percent`% от T → окно. Сокращаем сильно,
+    /// чтобы сложность быстро упала и сеть не тормозила.
+    pub lwma_slow_mid_percent: u64,
+    pub lwma_slow_mid_window: u64,
+    pub lwma_slow_strong_percent: u64,
+    pub lwma_slow_strong_window: u64,
+    /// Блоки быстрые (пришла мощность): среднее ≤ `percent`% от T → окно. Сокращаем осторожно:
+    /// ложь метками «в прошлое» тоже выглядит как быстрые блоки. Окно, равное `lwma_window`, — без смены.
+    pub lwma_fast_mid_percent: u64,
+    pub lwma_fast_mid_window: u64,
+    pub lwma_fast_strong_percent: u64,
+    pub lwma_fast_strong_window: u64,
+    /// Время решения ограничивается диапазоном [−k·T, k·T].
+    pub solvetime_clamp: u64,
+    /// Доля времени «от родителя» во времени решения, %; остальное — половина времени
+    /// от блока на 2 назад (J-017). 100 — только от родителя.
+    pub lwma_parent_weight_percent: u64,
+    /// Поправка LWMA в процентах: без неё среднее время блока на ~1.3% выше цели (J-007).
+    pub lwma_adjust_percent: u128,
+    /// Сложность (ожидаемое число хешей на блок) не ниже этого значения.
+    pub min_difficulty: u128,
+    /// …и не выше этого. 2^96 ≈ 6.6·10^26 H/s при T = 120 с — недостижимо,
+    /// зато все промежуточные произведения LWMA помещаются в u128.
+    pub max_difficulty: u128,
+    /// Стартовая сложность [RandomX, KawPoW] до появления блоков алгоритма.
+    pub initial_difficulty: [u128; 2],
+    /// Сложность не подстраивается: всегда `initial_difficulty` (только testnet — блоки у одного
+    /// процессора идут ровно и часто; решение пользователя, J-059). В mainnet — LWMA.
+    pub fixed_difficulty: bool,
+    /// ПРОЕКТ SPEC 3.7 — лёгкий блок перевода (J-065), только testnet для проверки.
+    pub light_blocks: bool,
+    /// Сложность лёгкого блока: ожидаемое число хешей BLAKE3.
+    pub light_difficulty: u128,
+    /// Лёгкий блок — не раньше чем через столько секунд после родителя.
+    pub light_gap_secs: u64,
+    /// Переводов в лёгком блоке: от 1 до стольких.
+    pub light_max_txs: u64,
+    /// Доплата за срочность каждого перевода в лёгком блоке, атомы (сжигается вместе со всей комиссией).
+    pub light_surcharge: u64,
+    /// Доплата растёт на столько процентов за каждый перевод того же отправителя в лёгких
+    /// блоках за последние `light_window_secs` секунд (J-066).
+    pub light_escalation_percent: u64,
+    /// Не больше стольких переводов одного отправителя в одном лёгком блоке — спамер с большой
+    /// комиссией не займёт все места (J-068).
+    pub light_max_per_sender: u64,
+    pub light_window_secs: u64,
+    /// Монеты на счетах в genesis: (ключ, атомы). Только тестовые сети — для проверок
+    /// людьми без майнинга (J-054). В mainnet пусто: все монеты — только майнингом.
+    pub genesis_funds: &'static [([u8; 32], u64)],
+    /// Адреса узлов для первого подключения («host:port»), если пиры не заданы вручную.
+    /// Временно — пока нет автоматического поиска узлов (J-055).
+    pub seed_peers: &'static [&'static str],
+
+    // --- Голосование, SPEC 12.3 / 12.6 ---
+    pub vote_window: u64,
+    pub vote_threshold: u64,
+    pub vote_lock_in_windows: u64,
+}
+
+impl Params {
+    /// Блоков в году при целевом времени блока.
+    pub const fn blocks_per_year(&self) -> u64 {
+        365 * 24 * 3600 / self.block_time_secs
+    }
+}
+
+pub const MAINNET: Params = Params {
+    name: "mainnet",
+    chain_id: 1,
+    block_time_secs: 120,
+    supply_cap: 50_000_000 * COIN,
+    base_reward: 50 * COIN,
+    // Хвостовая награда у лимита — 0.6 NXC (решение пользователя, J-072; было 0.1).
+    tail_reward: 6 * COIN / 10,
+    // 20 ‱ = 0.2% лимита = 100 000 NXC: на 50.1 млн сгорает всё, кроме доли майнера.
+    overflow_band_bps: 20,
+    // У потолка 50.1 млн майнеру 0.4 NXC из фонда — редкий случай, обычно сжигание не пускает к потолку.
+    ceiling_fund_reward: 4 * COIN / 10,
+    reward_step: COIN / 100,
+    reward_epoch: 10,
+    reward_node_percent: 12,
+    reward_fund_percent: 5,
+    reward_unminted_percent: 4,
+    min_fee: COIN / 10_000,
+    // Обычный перевод без memo — 159 байт: одна единица; memo 256 — три (J-029).
+    fee_size_bytes: 160,
+    // Сжигание с запасом до потолка (J-076): мягко с 40 млн (четверть пути), в полную силу с 45 млн.
+    fee_knee_bps: 9_000,
+    fee_soft_knee_bps: 8_000,
+    fee_soft_share_percent: 25,
+    fee_rate_low_bps: 25,
+    fee_rate_high_bps: 100,
+    fee_fund_low_percent: 80,
+    fee_fund_high_percent: 50,
+    fee_miner_percent: 10,
+    max_block_bytes: 1_000_000,
+    coinbase_maturity: 100,
+    max_memo_bytes: 256,
+    // В SPEC значения нет — решение агента (J-026): как в Bitcoin, ~300 полных блоков.
+    mempool_max_bytes: 300_000_000,
+    mempool_max_nonce_gap: 64,
+    fund_address: [0xF0; 32],
+    min_bond: 10 * COIN,
+    // 100: ~3 000 узлов при доходе 10% в год; было 2 — ~139 000 узлов (J-025).
+    bond_reward_multiple: 100,
+    node_epoch: 720,
+    proof_window: 360,
+    bond_unlock: 5_040,
+    max_missed_epochs: 3,
+    max_proof_tx_bytes: 2_048,
+    mtp_window: 11,
+    future_time_limit: 120,
+    // 10T: при 6T (720) LWMA теряла хвост долгих блоков, сеть шла на 0.8% медленнее (J-012).
+    fallback_after: 1_200,
+    max_reorg_depth: 100,
+    // 60 суток: даже при полных блоках ~43 ГБ, за 10 лет вместе с заголовками и состоянием < 200 ГБ.
+    history_keep_blocks: 43_200,
+    outbound_peers: 8,
+    addrs_per_group: 8,
+    msg_rate_per_sec: 50,
+    msg_burst: 200,
+    msg_strikes_to_ban: 100,
+    // Не зарегистрирован в SLIP-44 — зарегистрировать перед запуском (J-043).
+    wallet_coin_type: 9_393,
+    check_pow: true,
+    rx_seed_interval: 2_048,
+    rx_seed_lag: 64,
+    sync_range_blocks: 100,
+    sync_in_flight: 2,
+    sync_window_blocks: 1_000,
+    sync_hashes_per_reply: 2_000,
+    sync_stall_ms: 10_000,
+    lwma_window: 60,
+    lwma_trigger_blocks: 10,
+    lwma_slow_mid_percent: 150,
+    lwma_slow_mid_window: 30,
+    lwma_slow_strong_percent: 200,
+    lwma_slow_strong_window: 15,
+    lwma_fast_mid_percent: 67,
+    lwma_fast_mid_window: 60,
+    lwma_fast_strong_percent: 50,
+    lwma_fast_strong_window: 45,
+    solvetime_clamp: 6,
+    lwma_adjust_percent: 99,
+    lwma_parent_weight_percent: 50,
+    min_difficulty: 1,
+    max_difficulty: 1 << 96,
+    // Заглушка до genesis: ≈ 10 кH/s RandomX и ≈ 100 MH/s KawPoW на 120 с.
+    initial_difficulty: [1_200_000, 12_000_000_000],
+    genesis_funds: &[],
+    fixed_difficulty: false,
+    light_blocks: false,
+    light_difficulty: 0,
+    light_gap_secs: 0,
+    light_max_txs: 0,
+    light_surcharge: 0,
+    light_escalation_percent: 0,
+    light_max_per_sender: 0,
+    light_window_secs: 0,
+    seed_peers: &[],
+    vote_window: 5040,
+    vote_threshold: 4536,
+    vote_lock_in_windows: 4,
+};
+
+/// Ключ тестового кошелька testnet (адрес M1DPQ2T6HTHC06UF6LTPDR9GP63T8L9D740YZFZLKCGEUXWQ245Z7S05S65U).
+pub const TESTNET_FAUCET: [u8; 32] = [
+    0x68, 0x40, 0xa5, 0xea, 0xeb, 0xbe, 0x1f, 0xae, 0x27, 0x5f, 0x58, 0x5a, 0x32, 0xa0, 0x3a, 0x8a, 0xcf, 0xf2, 0xb7, 0xd5, 0x79, 0x04, 0x91, 0x7e, 0xd8, 0x46,
+    0x78, 0x67, 0x01, 0x55, 0xa0, 0xbd,
+];
+
+pub const TESTNET: Params = Params {
+    name: "testnet",
+    chain_id: 2,
+    vote_window: 720,
+    vote_threshold: 540,
+    vote_lock_in_windows: 1,
+    // Один процессор находит блок за ~2 мин: RandomX лёгкий режим ~70 хеш/с (J-041),
+    // KawPoW проверочный код на процессоре ~160 хеш/с (J-042).
+    initial_difficulty: [8_000, 20_000],
+    // Награда созревает за 10 блоков (~20 мин при блоке раз в 2 мин), а не за 100: монеты testnet
+    // ничего не стоят, а проверять переводы с намайненного удобнее (решение пользователя, J-058).
+    coinbase_maturity: 10,
+    // Сложность testnet — всегда стартовая (J-059): у одного процессора блок за секунды, без скачков.
+    fixed_difficulty: true,
+    // Лёгкие блоки перевода — проверка проекта SPEC 3.7 (J-065). Компьютер — несколько секунд.
+    light_blocks: true,
+    light_difficulty: 10_000_000, // в 2 раза легче (J-067)
+    light_gap_secs: 30,
+    light_max_txs: 50,
+    // Доплата — как минимальная комиссия; +10% за каждый свой быстрый перевод за 10 минут (J-066).
+    light_surcharge: COIN / 10_000,
+    light_escalation_percent: 10,
+    light_max_per_sender: 5,
+    light_window_secs: 600,
+    // Тестовый кошелёк с монетами (J-054): слова выданы пользователю для проверок переводов.
+    genesis_funds: &[(TESTNET_FAUCET, 10_000 * COIN)],
+    // Узел пользователя на сервере, всегда включён (J-054, J-055).
+    seed_peers: &["92.5.151.79:9333"],
+    // SLIP-44: 1 — общий coin_type тестовых сетей.
+    wallet_coin_type: 1,
+    ..MAINNET
+};
+
+/// Сложность RandomX в regtest с флагом узла `--pow`: блок за доли секунды, но с настоящей работой.
+pub const REGTEST_POW_DIFFICULTY: u128 = 16;
+
+pub const REGTEST: Params = Params {
+    name: "regtest",
+    chain_id: 3,
+    vote_window: 144,
+    vote_threshold: 108,
+    vote_lock_in_windows: 1,
+    check_pow: false,
+    wallet_coin_type: 1,
+    ..MAINNET
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mainnet_matches_spec() {
+        assert_eq!(MAINNET.blocks_per_year(), 262_800);
+        // SPEC 4.1: доли награды и комиссии не превышают 100%.
+        let p = &MAINNET;
+        assert!(p.reward_node_percent + p.reward_fund_percent + p.reward_unminted_percent < 100);
+        assert!(p.fee_fund_low_percent.max(p.fee_fund_high_percent) + p.fee_miner_percent <= 100);
+        assert!(p.fee_knee_bps < 10_000 && p.fee_rate_low_bps <= p.fee_rate_high_bps);
+        assert_eq!(p.min_fee, 10_000);
+        // SPEC 12.3: 90% окна.
+        assert_eq!(MAINNET.vote_threshold * 10, MAINNET.vote_window * 9);
+        // SPEC 12.6: 75% в тестовых сетях.
+        assert_eq!(TESTNET.vote_threshold * 4, TESTNET.vote_window * 3);
+        assert_eq!(REGTEST.vote_threshold * 4, REGTEST.vote_window * 3);
+    }
+
+    #[test]
+    fn chain_ids_differ() {
+        assert_ne!(MAINNET.chain_id, TESTNET.chain_id);
+        assert_ne!(MAINNET.chain_id, REGTEST.chain_id);
+        assert_ne!(TESTNET.chain_id, REGTEST.chain_id);
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "nxc-sim"
+description = "Тестовые прогоны правил консенсуса Cynix: проверяем цифры из SPEC на модели."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-state = { path = "../nxc-state" }
+nxc-chain = { path = "../nxc-chain" }
+nxc-p2p = { path = "../nxc-p2p" }
+
+[lints]
+workspace = true

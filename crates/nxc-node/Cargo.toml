@@ -1,0 +1,18 @@
+[package]
+name = "nxc-node"
+description = "Сетевой узел Cynix: TCP между узлами, синхронизация, рассылка блоков и транзакций, выход через Tor (SOCKS5)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-chain = { path = "../nxc-chain" }
+nxc-p2p = { path = "../nxc-p2p" }
+nxc-state = { path = "../nxc-state" }
+nxc-pow = { path = "../nxc-pow" }
+nxc-wallet = { path = "../nxc-wallet" }
+
+[lints]
+workspace = true

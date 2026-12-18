@@ -1,0 +1,20 @@
+[package]
+name = "nxc-crypto"
+description = "Криптография Cynix: BLAKE3-256, Ed25519, слова BIP39, ключи SLIP-0010, адреса bech32m (SPEC 1). Обёртка над проверенными библиотеками."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake3 = "1"
+ed25519-dalek = "3"
+# SHA-256/512 для слов BIP39 и SLIP-0010 (уже были внутри ed25519-dalek); случайность ОС для новых слов (J-043).
+sha2 = "0.11"
+getrandom = "0.3"
+
+[lints]
+workspace = true
+
+# На ARM без C-компилятора для ARM: чистый Rust (сборка узла для сервера, J-034).
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+blake3 = { version = "1", features = ["pure"] }

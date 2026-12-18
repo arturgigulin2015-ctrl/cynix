@@ -1,0 +1,240 @@
+//! Сообщения между узлами (J-034). Кадр: длина u32 | тип u8 | данные. Числа little-endian.
+//! Кадр больше `max_frame` не читается — защита от «бесконечного» сообщения.
+//! Синхронизация (J-038): `Locator` → `Hashes` → `GetBlocks` кусками у нескольких пиров.
+
+use std::io::{self, Read, Write};
+
+use nxc_crypto::Hash;
+
+/// Версия протокола; узлы с другой старшей версией не разговаривают.
+pub const PROTOCOL: u32 = 5;
+/// Хешей в локаторе не больше: 10 подряд + удвоение шага покрывают любую цепь.
+pub const MAX_LOCATOR: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Msg {
+    /// `work` — вес цепи пира: синхронизируемся с самой тяжёлой, а не с самой длинной.
+    Hello { chain_id: u32, protocol: u32, height: u64, tip: Hash, work: u128 },
+    /// Пришли до `count` блоков основной цепи, начиная с высоты `from`.
+    GetBlocks { from: u64, count: u32 },
+    Block(Vec<u8>),
+    Tx(Vec<u8>),
+    Ping(u64),
+    Pong(u64),
+    /// Наши хеши основной цепи от вершины назад: 10 подряд, дальше шаг удваивается, последний — genesis.
+    Locator(Vec<Hash>),
+    /// Ответ на локатор: хеши основной цепи пира, начиная с высоты `start` (сразу после общего блока).
+    Hashes { start: u64, hashes: Vec<Hash> },
+    /// Кошелёк: счёт по ключу и подсказка комиссии для перевода суммы `amount` (J-043).
+    GetAccount { key: Hash, amount: u64 },
+    /// Ответ узла: баланс, следующий nonce (с учётом ждущих в мемпуле), комиссия, высота цепи.
+    /// `maturing` — награды, которые ещё созревают; `unlock` — высота, на которой созреет ближайшая (0 — нет). J-057.
+    /// `light_fee` — комиссия быстрого перевода (лёгкий блок, растущая доплата; 0 — нет лёгких блоков), J-066.
+    /// `confirmed` — сколько транзакций счёта уже в блоках (nonce состояния; `nonce` — с учётом очереди), J-068.
+    Account { balance: u64, nonce: u64, fee: u64, height: u64, maturing: u64, unlock: u64, light_fee: u64, confirmed: u64 },
+    /// Ответ на `Tx`: пусто — принят в мемпул, иначе причина отказа.
+    TxReply(String),
+    /// Майнер: шаблон блока с наградой на ключ `miner` (J-046). `algo`: 0 RandomX, 1 KawPoW —
+    /// чужой алгоритм узел даст только после запасного выхода (SPEC 3.2); 255 — по очереди.
+    GetTemplate { miner: Hash, algo: u8 },
+    /// Ответ узла: ключ RandomX для этой высоты и байты блока (найдя nonce, майнер шлёт `Block`).
+    Template { seed: Hash, block: Vec<u8> },
+}
+
+fn hashes(b: &[u8]) -> Vec<Hash> {
+    b.as_chunks::<32>().0.to_vec()
+}
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+impl Msg {
+    fn encode(&self) -> (u8, Vec<u8>) {
+        match self {
+            Self::Hello { chain_id, protocol, height, tip, work } => {
+                let mut b = Vec::with_capacity(64);
+                b.extend_from_slice(&chain_id.to_le_bytes());
+                b.extend_from_slice(&protocol.to_le_bytes());
+                b.extend_from_slice(&height.to_le_bytes());
+                b.extend_from_slice(tip);
+                b.extend_from_slice(&work.to_le_bytes());
+                (0, b)
+            }
+            Self::GetBlocks { from, count } => {
+                let mut b = from.to_le_bytes().to_vec();
+                b.extend_from_slice(&count.to_le_bytes());
+                (1, b)
+            }
+            Self::Block(x) => (2, x.clone()),
+            Self::Tx(x) => (3, x.clone()),
+            Self::Ping(n) => (4, n.to_le_bytes().to_vec()),
+            Self::Pong(n) => (5, n.to_le_bytes().to_vec()),
+            Self::Locator(h) => (6, h.concat()),
+            Self::Hashes { start, hashes } => {
+                let mut b = start.to_le_bytes().to_vec();
+                b.extend_from_slice(&hashes.concat());
+                (7, b)
+            }
+            Self::GetAccount { key, amount } => (8, [&key[..], &amount.to_le_bytes()].concat()),
+            Self::Account { balance, nonce, fee, height, maturing, unlock, light_fee, confirmed } => {
+                (9, [balance, nonce, fee, height, maturing, unlock, light_fee, confirmed].iter().flat_map(|v| v.to_le_bytes()).collect())
+            }
+            Self::TxReply(r) => (10, r.as_bytes().to_vec()),
+            Self::GetTemplate { miner, algo } => (11, [&miner[..], &[*algo]].concat()),
+            Self::Template { seed, block } => (12, [&seed[..], block].concat()),
+        }
+    }
+
+    fn decode(kind: u8, b: Vec<u8>) -> io::Result<Self> {
+        let u64_at = |b: &[u8], i: usize| -> io::Result<u64> {
+            b.get(i..i + 8).map(|s| u64::from_le_bytes(s.try_into().expect("8 байт"))).ok_or_else(|| bad("короткое сообщение"))
+        };
+        let u32_at = |b: &[u8], i: usize| -> io::Result<u32> {
+            b.get(i..i + 4).map(|s| u32::from_le_bytes(s.try_into().expect("4 байта"))).ok_or_else(|| bad("короткое сообщение"))
+        };
+        Ok(match kind {
+            0 if b.len() == 64 => {
+                let mut tip = [0; 32];
+                tip.copy_from_slice(&b[16..48]);
+                let work = u128::from_le_bytes(b[48..64].try_into().expect("16 байт"));
+                Self::Hello { chain_id: u32_at(&b, 0)?, protocol: u32_at(&b, 4)?, height: u64_at(&b, 8)?, tip, work }
+            }
+            1 if b.len() == 12 => Self::GetBlocks { from: u64_at(&b, 0)?, count: u32_at(&b, 8)? },
+            2 => Self::Block(b),
+            3 => Self::Tx(b),
+            4 if b.len() == 8 => Self::Ping(u64_at(&b, 0)?),
+            5 if b.len() == 8 => Self::Pong(u64_at(&b, 0)?),
+            6 if b.len().is_multiple_of(32) && b.len() / 32 <= MAX_LOCATOR => Self::Locator(hashes(&b)),
+            8 if b.len() == 40 => Self::GetAccount { key: b[..32].try_into().expect("32 байта"), amount: u64_at(&b, 32)? },
+            9 if b.len() == 64 => Self::Account { balance: u64_at(&b, 0)?, nonce: u64_at(&b, 8)?, fee: u64_at(&b, 16)?, height: u64_at(&b, 24)?, maturing: u64_at(&b, 32)?, unlock: u64_at(&b, 40)?, light_fee: u64_at(&b, 48)?, confirmed: u64_at(&b, 56)? },
+            11 if b.len() == 33 => Self::GetTemplate { miner: b[..32].try_into().expect("32 байта"), algo: b[32] },
+            12 if b.len() >= 32 => Self::Template { seed: b[..32].try_into().expect("32 байта"), block: b[32..].to_vec() },
+            10 if b.len() <= 256 => Self::TxReply(String::from_utf8(b).map_err(|_| bad("не UTF-8"))?),
+            7 if b.len() >= 8 && (b.len() - 8).is_multiple_of(32) => Self::Hashes { start: u64_at(&b, 0)?, hashes: hashes(&b[8..]) },
+            _ => return Err(bad("неизвестное сообщение")),
+        })
+    }
+
+    pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
+        let (kind, body) = self.encode();
+        let mut frame = Vec::with_capacity(5 + body.len());
+        frame.extend_from_slice(&(body.len() as u32 + 1).to_le_bytes());
+        frame.push(kind);
+        frame.extend_from_slice(&body);
+        w.write_all(&frame)?;
+        w.flush()
+    }
+
+    pub fn read(r: &mut impl Read, max_frame: u32) -> io::Result<Self> {
+        let mut len = [0; 4];
+        r.read_exact(&mut len)?;
+        let len = u32::from_le_bytes(len);
+        if len == 0 || len > max_frame {
+            return Err(bad("слишком большой кадр"));
+        }
+        let mut buf = vec![0; len as usize];
+        r.read_exact(&mut buf)?;
+        let kind = buf.remove(0);
+        Self::decode(kind, buf)
+    }
+}
+
+/// Соединение через SOCKS5-прокси (Tor: 127.0.0.1:9050), адрес — имя (в том числе .onion) и порт.
+pub fn socks5_connect(proxy: &str, host: &str, port: u16) -> io::Result<std::net::TcpStream> {
+    let mut s = std::net::TcpStream::connect(proxy)?;
+    s.write_all(&[5, 1, 0])?; // версия 5, один способ: без пароля
+    let mut r = [0; 2];
+    s.read_exact(&mut r)?;
+    if r != [5, 0] {
+        return Err(bad("прокси не принял подключение"));
+    }
+    let name = host.as_bytes();
+    if name.len() > 255 {
+        return Err(bad("слишком длинное имя"));
+    }
+    let mut req = vec![5, 1, 0, 3, name.len() as u8];
+    req.extend_from_slice(name);
+    req.extend_from_slice(&port.to_be_bytes());
+    s.write_all(&req)?;
+    let mut head = [0; 4];
+    s.read_exact(&mut head)?;
+    if head[1] != 0 {
+        return Err(bad("прокси не смог соединиться"));
+    }
+    let skip = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut l = [0; 1];
+            s.read_exact(&mut l)?;
+            usize::from(l[0])
+        }
+        _ => return Err(bad("непонятный ответ прокси")),
+    };
+    let mut rest = vec![0; skip + 2];
+    s.read_exact(&mut rest)?;
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_roundtrip_and_limits() {
+        let msgs = [
+            Msg::Hello { chain_id: 3, protocol: PROTOCOL, height: 9, tip: [7; 32], work: u128::MAX - 5 },
+            Msg::GetBlocks { from: 5, count: 500 },
+            Msg::Block(vec![1, 2, 3]),
+            Msg::Tx(vec![4]),
+            Msg::Ping(1),
+            Msg::Pong(2),
+            Msg::Locator(vec![[1; 32], [2; 32]]),
+            Msg::Hashes { start: 7, hashes: vec![[3; 32]] },
+            Msg::GetAccount { key: [4; 32], amount: 5 },
+            Msg::Account { balance: 1, nonce: 2, fee: 3, height: 4, maturing: 5, unlock: 6, light_fee: 7, confirmed: 8 },
+            Msg::TxReply("нет денег".into()),
+            Msg::TxReply(String::new()),
+            Msg::GetTemplate { miner: [7; 32], algo: 255 },
+            Msg::Template { seed: [8; 32], block: vec![1, 2] },
+        ];
+        let mut buf = Vec::new();
+        for m in &msgs {
+            m.write(&mut buf).unwrap();
+        }
+        let mut r = &buf[..];
+        for m in &msgs {
+            assert_eq!(&Msg::read(&mut r, 1_000).unwrap(), m);
+        }
+        let mut big = Vec::new();
+        Msg::Block(vec![0; 2_000]).write(&mut big).unwrap();
+        assert!(Msg::read(&mut &big[..], 1_000).is_err(), "кадр больше лимита не читается");
+        assert!(Msg::read(&mut &[2u8, 0, 0, 0, 9, 0][..], 1_000).is_err(), "неизвестный тип");
+    }
+
+    #[test]
+    fn socks5_through_fake_proxy() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut g = [0; 3];
+            c.read_exact(&mut g).unwrap();
+            c.write_all(&[5, 0]).unwrap();
+            let mut h = [0; 5];
+            c.read_exact(&mut h).unwrap();
+            let mut name = vec![0; usize::from(h[4]) + 2];
+            c.read_exact(&mut name).unwrap();
+            c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            c.write_all(b"ok").unwrap();
+            String::from_utf8(name[..name.len() - 2].to_vec()).unwrap()
+        });
+        let mut s = socks5_connect(&addr, "abcdef.onion", 9333).unwrap();
+        let mut ok = [0; 2];
+        s.read_exact(&mut ok).unwrap();
+        assert_eq!(&ok, b"ok");
+        assert_eq!(t.join().unwrap(), "abcdef.onion");
+    }
+}

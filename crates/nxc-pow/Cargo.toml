@@ -1,0 +1,17 @@
+[package]
+name = "nxc-pow"
+description = "Ядро майнинга Cynix: работа майнера (PoW) — RandomX (официальная библиотека через randomx-rs) и KawPoW."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-chain = { path = "../nxc-chain" }
+randomx-rs = "1.4"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+nxc-consensus = { path = "../nxc-consensus" }

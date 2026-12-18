@@ -1,0 +1,7 @@
+/target
+*.log
+/tmp_llm/
+# кошельки и данные узла не должны попасть в git
+*.wallet
+/data/
+.claude/settings.local.json
