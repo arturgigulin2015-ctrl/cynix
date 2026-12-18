@@ -431,25 +431,53 @@ impl Launcher {
         Ok(())
     }
 
-    fn wallets_menu(&mut self, ui: &mut Ui) -> Result<(), Quit> {
+    /// Меню «Кошельки»: номер — открыть кошелёк, буква — действие. `true` — вышли из кошелька.
+    fn wallets_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             let list = self.wallet_list(Path::new(""));
-            println!("\nКошельки этого устройства (▶ — открыт сейчас):");
+            println!("\n=== Кошельки (▶ — открыт) ===");
             Self::print_wallets(&list);
-            match ui.menu("Кошельки", &[("1", "Переименовать"), ("2", "Синхронизация кошелька: вкл/выкл"), ("3", "Убрать из списка (файл остаётся)"), ("4", "Синхронизировать с другим устройством"), ("5", "Создать новый кошелёк"), ("6", "Добавить кошелёк из файла"), ("7", "Восстановить кошелёк по 12 словам"), ("0", "Назад")])?.as_str() {
-                c @ ("5" | "6" | "7") => self.add_wallet(ui, c)?,
-                c @ ("1" | "2" | "3") => {
+            println!("  Номер — открыть кошелёк");
+            println!("  н — новый   ф — из файла   в — восстановить по словам");
+            println!("  и — имя   с — синхр. вкл/выкл   у — убрать из списка   д — синхронизировать с устройством");
+            println!("  х — выйти из кошелька   0 — назад");
+            let a = ui.ask("Выбор: ")?.to_lowercase();
+            if let Some(w) = a.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) {
+                if field(w, "current").as_deref() == Some("true") {
+                    println!("  Этот кошелёк уже открыт.");
+                    continue;
+                }
+                let path = PathBuf::from(field(w, "path").unwrap_or_default());
+                println!("\nКошелёк «{}»", field(w, "name").unwrap_or_default());
+                self.add_wallet(ui, &path.display().to_string())?;
+                continue;
+            }
+            match a.as_str() {
+                "0" | "" => return Ok(false),
+                "н" | "ф" | "в" => self.add_wallet(ui, &a)?,
+                "д" => self.device_sync(ui)?,
+                "х" => {
+                    if self.miner.call("stats").get("running") == "true" && ui.yes("Майнинг идёт на этот кошелёк. Остановить?")? {
+                        self.miner.call("stop");
+                    }
+                    if let Some(w) = self.wallet.take() {
+                        w.close("quit");
+                    }
+                    println!("  ✔ Вы вышли из кошелька.");
+                    return Ok(true);
+                }
+                c @ ("и" | "с" | "у") => {
                     let n = ui.ask("Номер кошелька: ")?;
                     let Some(w) = n.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) else {
                         println!("  Нет такого номера.");
                         continue;
                     };
                     let r = match c {
-                        "1" => {
+                        "и" => {
                             let name = ui.ask("Новое имя: ")?;
                             self.wallet().call(&format!("wallet_rename {n} {name}"))
                         }
-                        "2" => {
+                        "с" => {
                             let on = field(w, "sync").as_deref() != Some("true");
                             self.wallet().call(&format!("wallet_sync {n} {}", if on { "on" } else { "off" }))
                         }
@@ -457,23 +485,23 @@ impl Launcher {
                     };
                     say(&r, "Готово.");
                 }
-                "4" => self.device_sync(ui)?,
-                _ => return Ok(()),
+                _ => println!("  Нет такого пункта."),
             }
         }
     }
 
-    /// Создать или добавить кошелёк из меню «Кошельки»: он попадает в список и становится открытым.
-    /// Не вышло — остаётся прежний.
+    /// Открыть другой кошелёк (путь), создать (`н`), добавить из файла (`ф`) или по словам (`в`):
+    /// он попадает в список и становится открытым. Не вышло — остаётся прежний.
     fn add_wallet(&mut self, ui: &mut Ui, how: &str) -> Result<(), Quit> {
         let old = self.wallet.take();
         let res = match how {
-            "5" => self.create(ui, false),
-            "7" => self.create(ui, true),
-            _ => {
+            "н" => self.create(ui, false),
+            "в" => self.create(ui, true),
+            "ф" => {
                 let last = self.last_wallet();
                 self.unlock(ui, &last)
             }
+            path => self.unlock_file(ui, Path::new(path), false),
         };
         match (self.wallet.is_some(), old) {
             (true, Some(o)) => {
@@ -522,20 +550,14 @@ impl Launcher {
     fn main_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             println!("\n{}", self.header());
-            match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Кошелёк"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Выйти из кошелька (сменить)"), ("5", "Кошельки и синхронизация устройств"), ("0", "Закрыть программу")])?.as_str() {
-                "5" => self.wallets_menu(ui)?,
+            match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Баланс и перевод"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Кошельки: открыть, создать, выйти, синхронизация"), ("0", "Закрыть программу")])?.as_str() {
                 "1" => self.wallet_menu(ui)?,
                 "2" => self.mining_menu(ui)?,
                 "3" => self.node_menu(ui)?,
                 "4" => {
-                    if self.miner.call("stats").get("running") == "true" && ui.yes("Майнинг идёт на этот кошелёк. Остановить?")? {
-                        self.miner.call("stop");
+                    if self.wallets_menu(ui)? {
+                        return Ok(true);
                     }
-                    if let Some(w) = self.wallet.take() {
-                        w.close("quit");
-                    }
-                    println!("  ✔ Вы вышли из кошелька.");
-                    return Ok(true);
                 }
                 _ => return Ok(false),
             }
