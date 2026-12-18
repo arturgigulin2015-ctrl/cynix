@@ -189,27 +189,27 @@ impl Launcher {
         loop {
             let last = self.last_wallet();
             let list = self.wallet_list(&last);
-            if list.is_empty() && !last.exists() {
-                println!("\nКошельков пока нет. Создайте новый или восстановите по словам.");
-            } else if !list.is_empty() {
-                println!("\nВаши кошельки — войти по номеру:");
-                Self::print_wallets(&list);
+            println!("\n=== {} ===", Self::title(&self.net));
+            println!("  1) Создать новый кошелёк\n  2) Войти из файла\n  3) Восстановить по 12 словам\n  0) Выход");
+            if list.is_empty() {
+                println!("  Кошельков пока нет — создайте новый или восстановите по словам.");
+            } else {
+                println!("  Ваши кошельки — номер, затем пароль:");
+                Self::print_wallets(&list, 4);
             }
-            let n = list.len();
-            let keys: Vec<String> = (1..=n + 3).map(|k| k.to_string()).collect();
-            let mut items: Vec<(&str, &str)> = keys[..n].iter().map(|k| (k.as_str(), "")).collect();
-            items.extend([(keys[n].as_str(), "Создать новый кошелёк"), (keys[n + 1].as_str(), "Войти из файла (файл и пароль)"), (keys[n + 2].as_str(), "Восстановить кошелёк по 12 словам"), ("0", "Выход")]);
-            let choice = ui.menu(&Self::title(&self.net), &items)?;
-            match choice.parse::<usize>() {
-                Ok(k) if (1..=n).contains(&k) => {
-                    let path = PathBuf::from(field(&list[k - 1], "path").unwrap_or_default());
-                    println!("\nКошелёк «{}»", field(&list[k - 1], "name").unwrap_or_default());
-                    self.unlock_file(ui, &path, false)?;
-                }
-                Ok(k) if k == n + 1 => self.create(ui, false)?,
-                Ok(k) if k == n + 2 => self.unlock(ui, &last)?,
-                Ok(k) if k == n + 3 => self.create(ui, true)?,
-                _ => return Ok(false),
+            let a = ui.ask("Выбор: ")?;
+            match a.as_str() {
+                "1" => self.create(ui, false)?,
+                "2" => self.unlock(ui, &last)?,
+                "3" => self.create(ui, true)?,
+                "0" => return Ok(false),
+                _ => match a.parse::<usize>().ok().and_then(|k| k.checked_sub(4)).and_then(|k| list.get(k)) {
+                    Some(w) => {
+                        println!("\nКошелёк «{}»", field(w, "name").unwrap_or_default());
+                        self.unlock_file(ui, Path::new(&field(w, "path").unwrap_or_default()), false)?;
+                    }
+                    None => println!("  Нет такого пункта."),
+                },
             }
             if self.wallet.is_some() {
                 return Ok(true);
@@ -330,8 +330,9 @@ impl Launcher {
         items(&r.0, "wallets")
     }
 
-    fn print_wallets(list: &[String]) {
-        for w in list {
+    /// Кошельки с номерами `first`, `first+1`, …: номер выбирает кошелёк.
+    fn print_wallets(list: &[String], first: usize) {
+        for (i, w) in list.iter().enumerate() {
             let f = |k: &str| field(w, k).unwrap_or_default();
             let a = f("address");
             let short = format!("{}…{}", &a[..a.len().min(6)], &a[a.len().saturating_sub(4)..]);
@@ -340,7 +341,7 @@ impl Launcher {
             let gone = if f("exists") == "true" { "" } else { "  (файла нет)" };
             // Имя подсвечено; в старой консоли Windows цветовые коды видны как мусор — там без цвета.
             let (on, off) = if cfg!(windows) { ("", "") } else { ("\x1b[1;36m", "\x1b[0m") };
-            println!("  {mark}{:>2}) {on}{}{off}  {short}  [{sync}]{gone}", f("n"), f("name"));
+            println!("  {mark} {:>2}) {on}{}{off}  {short}  [{sync}]{gone}", first + i, f("name"));
         }
     }
 
@@ -431,32 +432,27 @@ impl Launcher {
         Ok(())
     }
 
-    /// Меню «Кошельки»: номер — открыть кошелёк, буква — действие. `true` — вышли из кошелька.
+    /// Меню «Кошельки»: 1–8 — действия, дальше номера кошельков (9 — первый). `true` — вышли из кошелька.
     fn wallets_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
+        const FIRST: usize = 9;
         loop {
             let list = self.wallet_list(Path::new(""));
-            println!("\n=== Кошельки (▶ — открыт) ===");
-            Self::print_wallets(&list);
-            println!("  Номер — открыть кошелёк");
-            println!("  н — новый   ф — из файла   в — восстановить по словам");
-            println!("  и — имя   с — синхр. вкл/выкл   у — убрать из списка   д — синхронизировать с устройством");
-            println!("  х — выйти из кошелька   0 — назад");
-            let a = ui.ask("Выбор: ")?.to_lowercase();
-            if let Some(w) = a.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) {
-                if field(w, "current").as_deref() == Some("true") {
-                    println!("  Этот кошелёк уже открыт.");
-                    continue;
-                }
-                let path = PathBuf::from(field(w, "path").unwrap_or_default());
-                println!("\nКошелёк «{}»", field(w, "name").unwrap_or_default());
-                self.add_wallet(ui, &path.display().to_string())?;
-                continue;
-            }
+            println!("\n=== Кошельки ===");
+            println!("  1) Создать новый      2) Добавить из файла     3) Восстановить по словам");
+            println!("  4) Переименовать      5) Синхронизация вкл/выкл  6) Убрать из списка");
+            println!("  7) Синхронизировать с другим устройством");
+            println!("  8) Выйти из кошелька  0) Назад");
+            println!("  Кошельки — номер, чтобы открыть (▶ — открыт сейчас):");
+            Self::print_wallets(&list, FIRST);
+            let a = ui.ask("Выбор: ")?;
+            let pick = |s: &str| s.parse::<usize>().ok().and_then(|k| k.checked_sub(FIRST)).and_then(|k| list.get(k).map(|w| (k + 1, w.clone())));
             match a.as_str() {
                 "0" | "" => return Ok(false),
-                "н" | "ф" | "в" => self.add_wallet(ui, &a)?,
-                "д" => self.device_sync(ui)?,
-                "х" => {
+                "1" => self.add_wallet(ui, "new")?,
+                "2" => self.add_wallet(ui, "file")?,
+                "3" => self.add_wallet(ui, "words")?,
+                "7" => self.device_sync(ui)?,
+                "8" => {
                     if self.miner.call("stats").get("running") == "true" && ui.yes("Майнинг идёт на этот кошелёк. Остановить?")? {
                         self.miner.call("stop");
                     }
@@ -466,38 +462,44 @@ impl Launcher {
                     println!("  ✔ Вы вышли из кошелька.");
                     return Ok(true);
                 }
-                c @ ("и" | "с" | "у") => {
-                    let n = ui.ask("Номер кошелька: ")?;
-                    let Some(w) = n.parse::<usize>().ok().and_then(|k| list.get(k.wrapping_sub(1))) else {
-                        println!("  Нет такого номера.");
+                c @ ("4" | "5" | "6") => {
+                    let Some((n, w)) = pick(&ui.ask(&format!("Номер кошелька ({FIRST}…): "))?) else {
+                        println!("  Нет такого кошелька.");
                         continue;
                     };
                     let r = match c {
-                        "и" => {
+                        "4" => {
                             let name = ui.ask("Новое имя: ")?;
                             self.wallet().call(&format!("wallet_rename {n} {name}"))
                         }
-                        "с" => {
-                            let on = field(w, "sync").as_deref() != Some("true");
+                        "5" => {
+                            let on = field(&w, "sync").as_deref() != Some("true");
                             self.wallet().call(&format!("wallet_sync {n} {}", if on { "on" } else { "off" }))
                         }
                         _ => self.wallet().call(&format!("wallet_remove {n}")),
                     };
                     say(&r, "Готово.");
                 }
-                _ => println!("  Нет такого пункта."),
+                other => match pick(other) {
+                    Some((_, w)) if field(&w, "current").as_deref() == Some("true") => println!("  Этот кошелёк уже открыт."),
+                    Some((_, w)) => {
+                        println!("\nКошелёк «{}»", field(&w, "name").unwrap_or_default());
+                        self.add_wallet(ui, &field(&w, "path").unwrap_or_default())?;
+                    }
+                    None => println!("  Нет такого пункта."),
+                },
             }
         }
     }
 
-    /// Открыть другой кошелёк (путь), создать (`н`), добавить из файла (`ф`) или по словам (`в`):
+    /// Открыть другой кошелёк (путь), создать (`new`), добавить из файла (`file`) или по словам (`words`):
     /// он попадает в список и становится открытым. Не вышло — остаётся прежний.
     fn add_wallet(&mut self, ui: &mut Ui, how: &str) -> Result<(), Quit> {
         let old = self.wallet.take();
         let res = match how {
-            "н" => self.create(ui, false),
-            "в" => self.create(ui, true),
-            "ф" => {
+            "new" => self.create(ui, false),
+            "words" => self.create(ui, true),
+            "file" => {
                 let last = self.last_wallet();
                 self.unlock(ui, &last)
             }
