@@ -2,7 +2,7 @@
 
 Download, unpack, run `nxc-launcher`. Nothing to compile.
 
-**Source code:** https://github.com/OWNER/cynix — every build here is made from that code; the tag of a
+**Source code:** https://github.com/arturgigulin2015-ctrl/cynix — every build here is made from that code; the tag of a
 release here equals the tag there.
 
 | File | For |

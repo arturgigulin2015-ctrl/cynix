@@ -6,7 +6,7 @@ hard supply limit of 50M NXC with self-regulating fees.
 **Status:** testnet. Not for real money yet.
 
 ## Download ready-made programs
-Compiled builds are in the releases repository: **https://github.com/OWNER/cynix-releases**
+Compiled builds are in the releases repository: **https://github.com/arturgigulin2015-ctrl/cynix-releases**
 (node, wallet, CPU miner, GPU bridge, launcher).
 
 ## Build from source
