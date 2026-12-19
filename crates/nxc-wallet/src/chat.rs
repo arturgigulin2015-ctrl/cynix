@@ -71,6 +71,30 @@ pub fn open(secret: &StaticSecret, peer: &[u8; 32], offer: &[u8; 32], data: &[u8
     Some((nonce, String::from_utf8(plain).ok()?))
 }
 
+/// Ящик отметок «автор предложения в сети» (J-091).
+pub fn presence_box(offer: &[u8; 32]) -> [u8; 32] {
+    hash_parts(&[b"offer-online", offer])
+}
+
+/// Отметка «я в сети»: время (8) и подпись автора (64). Время разное — узел не считает её повтором.
+pub fn presence_note(wallet: &Keypair, offer: &[u8; 32], unix: u64) -> Vec<u8> {
+    let sig = wallet.sign(&signed(b"online", offer, &unix.to_le_bytes()));
+    [&unix.to_le_bytes()[..], &sig].concat()
+}
+
+/// Автор `owner` отмечался не раньше `since` (подпись проверена). Узел и так хранит записки 120 с.
+pub fn is_online(items: &[Vec<u8>], offer: &[u8; 32], owner: &PublicKey, since: u64) -> bool {
+    items.iter().any(|b| {
+        b.len() == 72
+            && b[..8].try_into().map(u64::from_le_bytes).is_ok_and(|t| t >= since)
+            && b[8..].try_into().is_ok_and(|sig: [u8; 64]| verify(owner, &signed(b"online", offer, &b[..8]), &sig))
+    })
+}
+
+/// Служебные сообщения сделки в чате: продавец подтвердил покупателя, покупатель выполнил условия.
+pub const ACCEPT: &str = "#cynix:accept#";
+pub const PAID: &str = "#cynix:paid#";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +115,9 @@ mod tests {
         fake[..32].copy_from_slice(&b.public());
         assert_eq!(find_key(&[fake], &offer, &b.public()), None);
         assert_ne!(kc, kb);
+        let n = presence_note(&a, &offer, 1000);
+        assert!(is_online(std::slice::from_ref(&n), &offer, &a.public(), 900));
+        assert!(!is_online(std::slice::from_ref(&n), &offer, &a.public(), 1001), "старая отметка не считается");
+        assert!(!is_online(&[n], &offer, &b.public(), 0), "чужая подпись не считается");
     }
 }

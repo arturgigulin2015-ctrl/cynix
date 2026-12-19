@@ -81,7 +81,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `wallet_add [имя]` / `wallet_rename <n> <имя>` / `wallet_sync <n> on\|off` / `wallet_remove <n>` | список: добавить открытый, переименовать, синхронизация, убрать (файл остаётся) | `wallets` |
 | `sync_find [секунд]` | найти другие устройства с этим кошельком (через узел, в шифре) | `devices`: [{`id`, `name`, `wants_me`}] |
 | `sync_start <id> [секунд]` | согласие этого устройства; ждёт согласия того, соединяется напрямую, обменивается кошельками | `peer`, `sent`, `received` (новых), `renamed` |
-| `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`}], `height` |
+| `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`, `pending`, `secs_left`, `online`}], `height`; чужие непринятые предложения продавцов не в сети не показываются (J-091) |
 | `offer_open sell\|buy <сумма> [текст]` / `offer_cancel <id>` / `offer_take <id>` / `deal_done <id> <сколько>` | открыть, снять, принять, согласие закрыть | `offer`, `fee` |
 | `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, через узлы, J-084) | `peer_online`, `messages`: [{`from`: me/peer, `text`}] |
 | `sync_items` / `sync_import <n> <пароль>` | пришедшие новые кошельки / добавить (пароль от того кошелька) | `items` / `already`, `name`, `path` |

@@ -55,6 +55,12 @@ struct App {
     chat: Option<x25519_dalek::StaticSecret>,
     /// Переписка по сделкам: номер → (моё ли, номер сообщения, текст).
     chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
+    /// Фоновая отметка «я в сети» для своих предложений (J-091); `true` — остановить.
+    presence: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Номер предложения из 64 шестнадцатеричных знаков.
@@ -170,6 +176,7 @@ impl App {
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
             }
@@ -182,6 +189,7 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
             }
@@ -198,6 +206,7 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
             }
@@ -206,6 +215,9 @@ impl App {
                 self.sync = None;
                 self.chat = None;
                 self.chats.clear();
+                if let Some(stop) = self.presence.take() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 Reply::ok()
             }
             "address" => Reply::ok().str("address", &addr_of(self.wallet()?)),
@@ -442,6 +454,35 @@ impl App {
         Ok(Reply::ok().num("renamed", renamed).str("peer", &peer.name).num("sent", mine.len() as u64).num("received", self.received.len() as u64))
     }
 
+    /// Раз в 30 с отмечать на узлах «автор в сети» для каждого своего предложения и сделки (J-091):
+    /// пока отметки нет, чужие кошельки предложение не показывают и принять его не дают.
+    fn start_presence(&mut self, w: &Wallet) {
+        if let Some(stop) = self.presence.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let Some(node) = self.node.clone() else { return };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.presence = Some(stop.clone());
+        let (p, socks, kp) = (self.p.clone(), self.socks.clone(), w.keypair().clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(mut n) = NodeClient::connect(&p, &node, socks.as_deref())
+                    && let Ok(list) = n.offers()
+                {
+                    for (id, _) in list.iter().filter(|(_, o)| o.owner == kp.public()) {
+                        let _ = n.sync_put(nxc_wallet::chat::presence_box(id), nxc_wallet::chat::presence_note(&kp, id, now_secs()));
+                    }
+                }
+                for _ in 0..30 {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        });
+    }
+
     fn market(&mut self, r: &Request) -> Result<Reply, Reply> {
         use nxc_crypto::wallet_keys::address;
         let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
@@ -450,15 +491,22 @@ impl App {
         if r.cmd == "market" {
             let height = n.account(&me, 0).map_err(off)?.height;
             let opt = |v: Option<u64>| v.map_or("null".to_string(), |x| esc(&format_atoms(x)));
-            let items: Vec<String> = n
-                .offers()
-                .map_err(off)?
+            let since = now_secs().saturating_sub(90);
+            let list = n.offers().map_err(off)?;
+            let mut online = std::collections::HashMap::new();
+            for (id, o) in &list {
+                let on = o.owner == me || n.sync_get(nxc_wallet::chat::presence_box(id)).is_ok_and(|(_, v)| nxc_wallet::chat::is_online(&v, id, &o.owner, since));
+                online.insert(*id, on);
+            }
+            // Чужое непринятое предложение без отметки «в сети» не показываем: сделку с ним не совершить.
+            let items: Vec<String> = list
                 .iter()
+                .filter(|(id, o)| online[id] || o.taker.is_some_and(|t| t == me))
                 .map(|(id, o)| {
                     let role = if o.owner == me { "owner" } else if o.taker == Some(me) { "taker" } else { "" };
                     let pending = o.expires == 0;
                     format!(
-                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{},\"pending\":{},\"secs_left\":{}}}",
+                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{},\"pending\":{},\"secs_left\":{},\"online\":{}}}",
                         esc(&hex(id)),
                         esc(if o.kind == 0 { "sell" } else { "buy" }),
                         esc(&format_atoms(o.amount)),
@@ -471,7 +519,8 @@ impl App {
                         opt(o.vote_owner),
                         opt(o.vote_taker),
                         pending,
-                        if pending { 0 } else { o.expires.saturating_sub(height) * self.p.block_time_secs }
+                        if pending { 0 } else { o.expires.saturating_sub(height) * self.p.block_time_secs },
+                        online[id]
                     )
                 })
                 .collect();
@@ -493,7 +542,15 @@ impl App {
                 NodeOp::OfferOpen { kind, amount, text: r.rest(2).into_bytes() }
             }
             "offer_cancel" => NodeOp::OfferCancel { offer: id(0)? },
-            "offer_take" => NodeOp::OfferTake { offer: id(0)? },
+            "offer_take" => {
+                let offer = id(0)?;
+                let owner = n.offers().map_err(off)?.into_iter().find(|(i, _)| *i == offer).map(|(_, o)| o.owner).ok_or_else(|| Reply::err("bad_offer", "такого предложения нет"))?;
+                let (_, v) = n.sync_get(nxc_wallet::chat::presence_box(&offer)).map_err(off)?;
+                if !nxc_wallet::chat::is_online(&v, &offer, &owner, now_secs().saturating_sub(90)) {
+                    return Err(Reply::err("seller_offline", "продавец сейчас не в сети — сделку с ним не совершить"));
+                }
+                NodeOp::OfferTake { offer }
+            }
             _ => {
                 let pay = parse_amount(r.need(1, "сколько передать")?).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна"))?;
                 NodeOp::DealDone { offer: id(0)?, pay }
@@ -522,7 +579,13 @@ impl App {
             ));
         }
         let offer = if let nxc_chain::Tx::Node(x) = &t { x.offer_id() } else { [0; 32] };
-        match n.send(t.clone()).map_err(off)? {
+        let opening = matches!(&t, nxc_chain::Tx::Node(x) if matches!(x.op, NodeOp::OfferOpen { .. }));
+        let sent = n.send(t.clone()).map_err(off)?;
+        // Отметка «в сети» сразу: покупатели увидят предложение, не дожидаясь фоновой отметки (J-091).
+        if opening && sent.is_ok() {
+            let _ = n.sync_put(nxc_wallet::chat::presence_box(&offer), nxc_wallet::chat::presence_note(w.keypair(), &offer, now_secs()));
+        }
+        match sent {
             Ok(()) if fast => {
                 let (how, secs, paid) = self.deliver(t, &resign, &|a| min + surcharge(a))?;
                 Ok(amount(Reply::ok().str("offer", &hex(&offer)).str("how", how).num("seconds", secs), "fee", paid))
@@ -599,7 +662,7 @@ impl App {
 
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new() };
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

@@ -591,10 +591,6 @@ impl Launcher {
         let left = if secs >= 86_400 { format!("{} сут {} ч", secs / 86_400, secs % 86_400 / 3600) } else { format!("{} ч {} мин", secs / 3600, secs % 3600 / 60) };
         let what = if taken { "сделка закроется сама через" } else { "предложение снимется само через" };
         println!("  Автор: {}  ·  {what} ~{left}", f("owner"));
-        let vote = |k: &str| field(o, k).filter(|v| v != "null").unwrap_or_else(|| "—".into());
-        if taken {
-            println!("  Голоса «сколько передать принявшему»: автор {}, принявший {}", vote("vote_owner"), vote("vote_taker"));
-        }
         if f("pending") == "true" {
             println!("  Предложение ещё не в блоке: его запишет следующий блок майнера. Узел на сервере не майнит — включите майнинг (пункт 2), если блоков долго нет.");
             return ui.pause();
@@ -606,21 +602,69 @@ impl Launcher {
                 }
             }
             ("", false) => {
-                if ui.yes("  Принять? Залог вносить не нужно — только комиссия")? {
+                if ui.yes("  Купить? Монеты не нужны: продавец получит уведомление и подтвердит")? {
                     self.market_send(&format!("offer_take {id}"));
+                    // Ключ чата — сразу, чтобы продавец мог ответить (подтверждение идёт через чат).
+                    self.wallet().call(&format!("chat_read {id}"));
                 }
             }
-            ("owner" | "taker", true) => {
-                if ui.yes("  Открыть чат с участником сделки?")? {
+            ("owner" | "taker", true) => self.deal_steps(ui, o)?,
+            _ => ui.pause()?,
+        }
+        Ok(())
+    }
+
+    /// Шаги сделки (J-091): покупатель хочет купить → продавец подтверждает → покупатель выполняет
+    /// условия и жмёт «сделал» → продавец «да» — монеты уходят; «нет» — чат. Заблокирована только сумма сделки.
+    fn deal_steps(&mut self, ui: &mut Ui, o: &str) -> Result<(), Quit> {
+        const ACCEPT: &str = "#cynix:accept#";
+        const PAID: &str = "#cynix:paid#";
+        let f = |k: &str| field(o, k).unwrap_or_default();
+        let (id, owner, amount) = (f("id"), f("role") == "owner", f("amount_nxc"));
+        let buyer_done = field(o, "vote_taker").is_some_and(|v| v != "null");
+        let r = self.wallet().call(&format!("chat_read {id}"));
+        let msgs = items(&r.0, "messages");
+        let said = |who: &str, what: &str| msgs.iter().any(|m| field(m, "from").as_deref() == Some(who) && field(m, "text").as_deref() == Some(what));
+        if owner {
+            if buyer_done {
+                println!("  Покупатель сообщает, что выполнил ваши условия: «{}».", f("text"));
+                if ui.yes(&format!("  Вы получили то, что просили? Да — ему уйдут {amount} NXC"))? {
+                    self.market_send(&format!("deal_done {id} {amount}"));
+                } else {
+                    println!("  Монеты сделки остаются заблокированными. Обсудите в чате.");
                     self.deal_chat(ui, &id)?;
                 }
-                println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, его залог сгорает.");
-                let pay = ui.ask(&format!("  Сколько передать принявшему (0…{}, Enter — назад): ", f("amount_nxc")))?;
-                if !pay.is_empty() {
-                    self.market_send(&format!("deal_done {id} {pay}"));
+            } else if !said("me", ACCEPT) {
+                println!("  Покупатель хочет купить.");
+                if ui.yes("  Подтвердить? Он увидит ваши условия и выполнит их")? {
+                    say(&self.wallet().call(&format!("chat_send {id} {ACCEPT}")), "Подтверждено — ждём, пока покупатель выполнит условия.");
+                } else if ui.yes("  Открыть чат с покупателем?")? {
+                    self.deal_chat(ui, &id)?;
+                }
+            } else {
+                println!("  Вы подтвердили покупателя. Ждём, пока он выполнит условия и нажмёт «сделал».");
+                if ui.yes("  Открыть чат?")? {
+                    self.deal_chat(ui, &id)?;
                 }
             }
-            _ => ui.pause()?,
+        } else if buyer_done {
+            println!("  Вы сообщили, что выполнили условия. Ждём, пока продавец подтвердит — тогда вам уйдут {amount} NXC.");
+            if ui.yes("  Открыть чат?")? {
+                self.deal_chat(ui, &id)?;
+            }
+        } else if said("peer", ACCEPT) {
+            println!("  Продавец подтвердил. Его условия: «{}».", f("text"));
+            if ui.yes("  Вы выполнили условия?")? {
+                self.market_send(&format!("deal_done {id} {amount}"));
+                self.wallet().call(&format!("chat_send {id} {PAID}"));
+            } else if ui.yes("  Открыть чат с продавцом?")? {
+                self.deal_chat(ui, &id)?;
+            }
+        } else {
+            println!("  Ждём, пока продавец подтвердит вашу покупку (ему пришло уведомление).");
+            if ui.yes("  Открыть чат?")? {
+                self.deal_chat(ui, &id)?;
+            }
         }
         Ok(())
     }
@@ -636,7 +680,7 @@ impl Launcher {
                 println!("  ✘ {}", r.text());
             } else {
                 let msgs = items(&r.0, "messages");
-                for m in msgs.iter().skip(shown) {
+                for m in msgs.iter().skip(shown).filter(|m| !field(m, "text").unwrap_or_default().starts_with("#cynix:")) {
                     let who = if field(m, "from").as_deref() == Some("me") { "Вы" } else { "Собеседник" };
                     println!("  {who}: {}", field(m, "text").unwrap_or_default());
                 }
@@ -685,9 +729,24 @@ impl Launcher {
         format!("Cynix {} — {what}", env!("CARGO_PKG_VERSION"))
     }
 
+    /// Уведомления рынка над главным меню (J-091): кто хочет купить, кто выполнил условия.
+    fn notices(&mut self) {
+        let r = self.wallet().call("market");
+        for o in items(&r.0, "offers") {
+            let f = |k: &str| field(&o, k).unwrap_or_default();
+            let buyer_done = f("vote_taker") != "null" && !f("vote_taker").is_empty();
+            match (f("role").as_str(), f("taken") == "true", buyer_done) {
+                ("owner", true, false) => println!("  🔔 Покупатель хочет купить: «{}» — откройте Рынок (5)", f("text")),
+                ("owner", true, true) => println!("  🔔 Покупатель выполнил условия: «{}» — подтвердите в Рынке (5)", f("text")),
+                _ => {}
+            }
+        }
+    }
+
     fn main_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             println!("\n{}", self.header());
+            self.notices();
             match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Баланс и перевод"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Кошельки: открыть, создать, выйти, синхронизация"), ("5", "Рынок: предложения и сделки"), ("0", "Закрыть программу")])?.as_str() {
                 "5" => self.market_menu(ui)?,
                 "1" => self.wallet_menu(ui)?,
