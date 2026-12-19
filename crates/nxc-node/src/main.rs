@@ -49,6 +49,8 @@ struct Peer {
     work: Mutex<u128>,
     /// До какой высоты хеши пира совпали с планом; 0 — не сверены (у пира ничего не качаем).
     agrees_to: AtomicU64,
+    /// Прислал приветствие — это узел, а не кошелёк или майнер (им приветствие не нужно).
+    is_node: std::sync::atomic::AtomicBool,
 }
 
 impl Peer {
@@ -112,6 +114,8 @@ struct Node {
     proved_at: AtomicU64,
     /// Ящики синхронизации устройств (J-079): ящик → (когда положили, зашифрованные байты).
     mailboxes: Mutex<Mailboxes>,
+    /// Рынок: какие кошельки открывали или принимали предложения с этого IP (J-083, правило узла, не сети).
+    market_ips: Mutex<HashMap<std::net::IpAddr, std::collections::HashSet<[u8; 32]>>>,
 }
 
 fn unix_ms() -> u128 {
@@ -458,6 +462,22 @@ impl Node {
         out.push(((*p).clone(), self.locator()));
     }
 
+    /// Не больше `market_wallets_per_ip` разных кошельков на рынке с одного IP. Считаются только
+    /// кошельки, подключённые прямо к узлу; пересланное другими узлами — нет (у них свой учёт).
+    /// Поэтому это правило узла, не сети: обойти можно своим узлом или VPN.
+    fn market_ip_ok(&self, addr: &str, who: [u8; 32]) -> bool {
+        let Ok(sa) = addr.parse::<std::net::SocketAddr>() else { return true };
+        let mut m = self.market_ips.lock().expect("рынок");
+        let set = m.entry(sa.ip()).or_default();
+        set.contains(&who) || {
+            let ok = (set.len() as u64) < self.p.market_wallets_per_ip;
+            if ok {
+                set.insert(who);
+            }
+            ok
+        }
+    }
+
     fn handle(self: &Arc<Self>, stream: TcpStream) {
         let addr = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
         let Ok(writer) = stream.try_clone() else { return };
@@ -469,6 +489,7 @@ impl Node {
             height: AtomicU64::new(0),
             work: Mutex::new(0),
             agrees_to: AtomicU64::new(0),
+            is_node: std::sync::atomic::AtomicBool::new(false),
         });
         self.peers.lock().expect("пиры").insert(id, peer.clone());
         log(&format!("подключён пир {addr}"));
@@ -491,6 +512,7 @@ impl Node {
                         break "другая сеть или версия протокола".into();
                     }
                     peer.height.store(height, Ordering::Relaxed);
+                    peer.is_node.store(true, Ordering::Relaxed);
                     *peer.work.lock().expect("вес") = work;
                 }
                 Msg::Locator(loc) => peer.send(&self.hashes_after(&loc)),
@@ -522,6 +544,9 @@ impl Node {
                 Msg::Tx(bytes) => {
                     let reply = match Tx::decode(&bytes, self.p.max_memo_bytes as usize) {
                         Ok(Tx::Coinbase { .. }) => Err("coinbase нельзя прислать".into()),
+                        Ok(Tx::Node(n)) if matches!(n.op, nxc_chain::NodeOp::OfferOpen { .. } | nxc_chain::NodeOp::OfferTake { .. }) && !peer.is_node.load(Ordering::Relaxed) && !self.market_ip_ok(&addr, n.from) => {
+                            Err(format!("с одного IP на рынке не больше {} кошельков", self.p.market_wallets_per_ip))
+                        }
                         Ok(t) => self.chain.lock().expect("цепь").add_tx(t).map(|_| ()).map_err(|e| format!("{e:?}")),
                         Err(e) => Err(format!("неразборчиво: {e:?}")),
                     };
@@ -598,7 +623,11 @@ impl Node {
                     let (block, seed, _) = self.template(miner, want);
                     peer.send(&Msg::Template { seed, block: block.encode() });
                 }
-                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } => {}
+                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) => {}
+                Msg::GetOffers => {
+                    let items = self.chain.lock().expect("цепь").state.offers().map(|(id, o)| [&id[..], &o.bytes()].concat()).collect();
+                    peer.send(&Msg::Offers(items));
+                }
                 Msg::Ping(n) => peer.send(&Msg::Pong(n)),
                 Msg::Pong(sent) => log(&format!("задержка до {addr}: {} мс туда-обратно", (unix_ms() as u64).saturating_sub(sent))),
             }
@@ -780,6 +809,7 @@ fn main() {
         }),
         proved_at: AtomicU64::new(u64::MAX),
         mailboxes: Mutex::new(HashMap::new()),
+        market_ips: Mutex::new(HashMap::new()),
     });
     if node.p.check_pow {
         // Сеть с проверкой работы: без неё узел принимал бы блоки без труда майнеров.

@@ -193,6 +193,18 @@ pub struct Params {
     /// Почтовый ящик синхронизации устройств на узле (J-079): сообщение живёт столько секунд,
     /// не длиннее `devsync_item_bytes`, в ящике не больше `devsync_box_items`, ящиков не больше `devsync_boxes`.
     /// Узел хранит только зашифрованные байты и не знает, чьи они.
+    /// Рынок сделок (SPEC 4.5, J-083). Залог предложения и залог того, кто его принял;
+    /// меняется решением сети по цене монеты (дороже монета — меньше залог), не больше `market_bond_max`.
+    pub market_bond: u64,
+    pub market_bond_max: u64,
+    /// Текст предложения — не длиннее; предложений одного кошелька сразу — не больше.
+    pub market_text_bytes: u64,
+    pub market_offers_per_wallet: u64,
+    /// Правило узла, не сети: с одного IP на рынок пускаются не больше стольких кошельков.
+    pub market_wallets_per_ip: u64,
+    /// Непринятое предложение живёт столько блоков (2 суток), начатая сделка — столько (7 суток).
+    pub market_offer_blocks: u64,
+    pub market_deal_blocks: u64,
     pub devsync_ttl_secs: u64,
     pub devsync_item_bytes: u64,
     pub devsync_box_items: u64,
@@ -310,6 +322,13 @@ pub const MAINNET: Params = Params {
     light_escalation_percent: 0,
     light_max_per_sender: 0,
     light_window_secs: 0,
+    market_bond: 10 * COIN,
+    market_bond_max: 300 * COIN,
+    market_text_bytes: 500,
+    market_offers_per_wallet: 2,
+    market_wallets_per_ip: 30,
+    market_offer_blocks: 1_440,
+    market_deal_blocks: 5_040,
     devsync_ttl_secs: 120,
     devsync_item_bytes: 512,
     devsync_box_items: 4,
@@ -349,6 +368,7 @@ pub const TESTNET: Params = Params {
     light_surcharge: COIN / 10_000,
     light_escalation_percent: 10,
     light_max_per_sender: 5,
+    market_bond: COIN,
     light_window_secs: 600,
     // Тестовый кошелёк с монетами (J-054): слова выданы пользователю для проверок переводов.
     genesis_funds: &[(TESTNET_FAUCET, 10_000 * COIN)],
@@ -380,6 +400,13 @@ mod tests {
     #[test]
     fn mainnet_matches_spec() {
         assert_eq!(MAINNET.blocks_per_year(), 262_800);
+        // SPEC 4.5: рынок — залог 10 NXC (testnet 1), не больше 300; 500 байт; 2 предложения; 2 и 7 суток.
+        for p in [&MAINNET, &TESTNET, &REGTEST] {
+            assert!(p.market_bond <= p.market_bond_max && p.market_bond_max == 300 * COIN);
+        }
+        assert_eq!((MAINNET.market_bond, TESTNET.market_bond), (10 * COIN, COIN));
+        assert_eq!((MAINNET.market_text_bytes, MAINNET.market_offers_per_wallet), (500, 2));
+        assert_eq!((MAINNET.market_offer_blocks, MAINNET.market_deal_blocks), (2 * 720, 7 * 720));
         // SPEC 4.1: доли награды и комиссии не превышают 100%.
         let p = &MAINNET;
         assert!(p.reward_node_percent + p.reward_fund_percent + p.reward_unminted_percent < 100);

@@ -518,6 +518,88 @@ impl Launcher {
         res
     }
 
+    /// Рынок (SPEC 4.5): 1–3 — действия, дальше номера предложений (4 — первое).
+    fn market_menu(&mut self, ui: &mut Ui) -> Result<(), Quit> {
+        const FIRST: usize = 4;
+        loop {
+            let r = self.wallet().call("market");
+            if !r.ok() {
+                println!("  ✘ {}", r.text());
+                return Ok(());
+            }
+            let list = items(&r.0, "offers");
+            println!("\n=== Рынок ===");
+            println!("  1) Продаю — новое предложение   2) Куплю — новое предложение   3) Обновить   0) Назад");
+            if list.is_empty() {
+                println!("  Предложений пока нет.");
+            }
+            for (i, o) in list.iter().enumerate() {
+                let f = |k: &str| field(o, k).unwrap_or_default();
+                let kind = if f("kind") == "sell" { "продаю" } else { "куплю " };
+                let state = match (f("role").as_str(), f("taken") == "true") {
+                    ("owner", false) => "ваше",
+                    ("owner" | "taker", true) => "ваша сделка",
+                    (_, true) => "идёт сделка",
+                    _ => "",
+                };
+                let text: String = f("text").chars().take(50).collect();
+                println!("  {:>2}) {kind} {:>12} NXC  {text}  {state}", FIRST + i, f("amount_nxc"));
+            }
+            let a = ui.ask("Выбор: ")?;
+            match a.as_str() {
+                "0" | "" => return Ok(()),
+                "3" => {}
+                "1" | "2" => {
+                    let kind = if a == "1" { "sell" } else { "buy" };
+                    println!("  Сумма замораживается до конца сделки — в сделке можно передать не больше. Плюс залог; он вернётся, если сделка закрыта по согласию.");
+                    let sum = ui.ask("  Сумма NXC: ")?;
+                    let text = ui.ask("  Текст предложения (до 500 байт): ")?;
+                    say(&self.wallet().call(&format!("offer_open {kind} {sum} {text}")), "Предложение отправлено — появится в следующем блоке.");
+                }
+                other => {
+                    let Some(o) = other.parse::<usize>().ok().and_then(|k| k.checked_sub(FIRST)).and_then(|k| list.get(k)) else {
+                        println!("  Нет такого пункта.");
+                        continue;
+                    };
+                    self.offer_screen(ui, o)?;
+                }
+            }
+        }
+    }
+
+    fn offer_screen(&mut self, ui: &mut Ui, o: &str) -> Result<(), Quit> {
+        let f = |k: &str| field(o, k).unwrap_or_default();
+        let (id, role, taken) = (f("id"), f("role"), f("taken") == "true");
+        println!("\n  {} {} NXC, залог {} NXC", if f("kind") == "sell" { "Продаю" } else { "Куплю" }, f("amount_nxc"), f("bond_nxc"));
+        println!("  {}", f("text"));
+        println!("  Автор: {}  ·  осталось блоков: {}", f("owner"), f("blocks_left"));
+        let vote = |k: &str| field(o, k).filter(|v| v != "null").unwrap_or_else(|| "—".into());
+        if taken {
+            println!("  Голоса «сколько передать принявшему»: автор {}, принявший {}", vote("vote_owner"), vote("vote_taker"));
+        }
+        match (role.as_str(), taken) {
+            ("owner", false) => {
+                if ui.yes("  Снять предложение? Монеты и залог вернутся")? {
+                    say(&self.wallet().call(&format!("offer_cancel {id}")), "Снятие отправлено.");
+                }
+            }
+            ("", false) => {
+                if ui.yes(&format!("  Принять? Вы внесёте залог {} NXC — он вернётся, если закроете сделку по согласию", f("bond_nxc")))? {
+                    say(&self.wallet().call(&format!("offer_take {id}")), "Принятие отправлено — сделка начнётся в следующем блоке.");
+                }
+            }
+            ("owner" | "taker", true) => {
+                println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, оба залога сгорают.");
+                let pay = ui.ask(&format!("  Сколько передать принявшему (0…{}, Enter — назад): ", f("amount_nxc")))?;
+                if !pay.is_empty() {
+                    say(&self.wallet().call(&format!("deal_done {id} {pay}")), "Согласие отправлено.");
+                }
+            }
+            _ => ui.pause()?,
+        }
+        Ok(())
+    }
+
     fn wallet(&mut self) -> &mut App {
         self.wallet.as_mut().expect("вход выполнен")
     }
@@ -552,7 +634,8 @@ impl Launcher {
     fn main_menu(&mut self, ui: &mut Ui) -> Result<bool, Quit> {
         loop {
             println!("\n{}", self.header());
-            match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Баланс и перевод"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Кошельки: открыть, создать, выйти, синхронизация"), ("0", "Закрыть программу")])?.as_str() {
+            match ui.menu(&format!("Главное меню · {}", Self::title(&self.net)), &[("1", "Баланс и перевод"), ("2", "Майнинг"), ("3", "Узел"), ("4", "Кошельки: открыть, создать, выйти, синхронизация"), ("5", "Рынок: предложения и сделки"), ("0", "Закрыть программу")])?.as_str() {
+                "5" => self.market_menu(ui)?,
                 "1" => self.wallet_menu(ui)?,
                 "2" => self.mining_menu(ui)?,
                 "3" => self.node_menu(ui)?,

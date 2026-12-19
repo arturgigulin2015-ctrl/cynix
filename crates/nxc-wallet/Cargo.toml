@@ -9,6 +9,7 @@ license.workspace = true
 nxc-consensus = { path = "../nxc-consensus" }
 nxc-crypto = { path = "../nxc-crypto" }
 nxc-chain = { path = "../nxc-chain" }
+nxc-state = { path = "../nxc-state" }
 nxc-p2p = { path = "../nxc-p2p" }
 # Шифрование файла кошелька (J-045): пароль → ключ Argon2id, шифр ChaCha20-Poly1305; ввод пароля без показа.
 argon2 = "0.5"

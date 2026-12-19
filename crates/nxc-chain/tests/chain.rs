@@ -606,3 +606,88 @@ fn at_ceiling_miner_is_paid_from_fund() {
     assert_eq!(c.state.account(&p.fund_address).balance, 10 * nxc_consensus::amount::COIN - p.ceiling_fund_reward);
     assert_eq!(c.state.globals.circulating, ceiling(&p), "монет не прибавилось");
 }
+
+// ---------------------------------------------------------------- рынок сделок (J-083)
+
+fn market_tx(c: &Chain, k: &Keypair, op: nxc_chain::NodeOp) -> nxc_chain::NodeTx {
+    let nonce = c.next_nonce(&k.public());
+    nxc_chain::NodeTx::signed(k, c.p.chain_id, nonce, c.p.min_fee * 200, op)
+}
+
+#[test]
+fn market_offer_deal_cancel_limit_and_timeout() {
+    use nxc_chain::{NodeError, NodeOp};
+    use nxc_consensus::COIN;
+    let mut p = REGTEST.clone();
+    p.market_offer_blocks = 10;
+    p.market_deal_blocks = 20;
+    let mut c = Chain::new(p, T0);
+    let (seller, buyer, rich) = (key(1), key(2), key(3));
+    mine(&mut c, rich.public(), 120);
+    c.add_tx(pay(&c, &rich, seller.public(), 100 * COIN)).unwrap();
+    mine_to(&mut c, 121);
+    c.add_tx(pay(&c, &rich, buyer.public(), 100 * COIN)).unwrap();
+    mine_to(&mut c, 122);
+    let bond = c.p.market_bond;
+    let bal = |c: &Chain, k: &Keypair| c.state.account(&k.public()).balance;
+
+    // Открыть: заморожены 30 NXC и залог.
+    let open = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 0, amount: 30 * COIN, text: "продаю 30 NXC за 10 $".as_bytes().to_vec() });
+    let (id, fee) = (open.offer_id(), open.fee);
+    let before = bal(&c, &seller);
+    c.add_tx(open).unwrap();
+    mine_to(&mut c, 123);
+    assert_eq!(before - bal(&c, &seller), 30 * COIN + bond + fee);
+    let long = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 0, amount: 1, text: vec![b'x'; 501] });
+    assert_eq!(c.add_tx(long), Err(TxError::Node(NodeError::BadOffer)), "текст больше 500 байт");
+    assert_eq!(c.add_tx(market_tx(&c, &seller, NodeOp::OfferTake { offer: id })), Err(TxError::Node(NodeError::OwnOffer)));
+    assert_eq!(c.add_tx(market_tx(&c, &buyer, NodeOp::DealDone { offer: id, pay: 1 })), Err(TxError::Node(NodeError::OfferNotTaken)));
+
+    // Принять: покупатель вносит такой же залог.
+    let b0 = bal(&c, &buyer);
+    c.add_tx(market_tx(&c, &buyer, NodeOp::OfferTake { offer: id })).unwrap();
+    mine_to(&mut c, 124);
+    assert_eq!(c.add_tx(market_tx(&c, &seller, NodeOp::OfferCancel { offer: id })), Err(TxError::Node(NodeError::OfferTaken)));
+    assert_eq!(c.add_tx(market_tx(&c, &rich, NodeOp::DealDone { offer: id, pay: 1 })), Err(TxError::Node(NodeError::NotParticipant)));
+    assert_eq!(c.add_tx(market_tx(&c, &seller, NodeOp::DealDone { offer: id, pay: 31 * COIN })), Err(TxError::Node(NodeError::PayTooBig)));
+    // Голоса разошлись — сделка ждёт; совпали — монеты ушли.
+    c.add_tx(market_tx(&c, &seller, NodeOp::DealDone { offer: id, pay: 20 * COIN })).unwrap();
+    c.add_tx(market_tx(&c, &buyer, NodeOp::DealDone { offer: id, pay: 30 * COIN })).unwrap();
+    mine_to(&mut c, 125);
+    assert!(c.state.offer(&id).is_some(), "голоса разные — сделка не закрыта");
+    c.add_tx(market_tx(&c, &buyer, NodeOp::DealDone { offer: id, pay: 20 * COIN })).unwrap();
+    mine_to(&mut c, 126);
+    assert!(c.state.offer(&id).is_none(), "оба согласны — сделка закрыта");
+    let fees = 3 * c.p.min_fee * 200;
+    assert_eq!(bal(&c, &buyer), b0 + 20 * COIN - fees, "покупателю 20 NXC и залог обратно");
+    assert_eq!(bal(&c, &seller), before - fee - 20 * COIN - c.p.min_fee * 200, "продавцу остаток 10 и залог");
+
+    // Лимит 2 предложения; непринятое снимается и истекает с возвратом.
+    let a = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 1, amount: COIN, text: vec![] });
+    let a_id = a.offer_id();
+    c.add_tx(a).unwrap();
+    mine_to(&mut c, 127);
+    c.add_tx(market_tx(&c, &seller, NodeOp::OfferOpen { kind: 1, amount: COIN, text: vec![] })).unwrap();
+    mine_to(&mut c, 128);
+    assert_eq!(c.add_tx(market_tx(&c, &seller, NodeOp::OfferOpen { kind: 1, amount: COIN, text: vec![] })), Err(TxError::Node(NodeError::TooManyOffers)));
+    let s0 = bal(&c, &seller);
+    c.add_tx(market_tx(&c, &seller, NodeOp::OfferCancel { offer: a_id })).unwrap();
+    mine_to(&mut c, 129);
+    assert_eq!(bal(&c, &seller), s0 + COIN + bond - c.p.min_fee * 200, "снятое — монеты и залог обратно");
+    let s1 = bal(&c, &seller);
+    mine_to(&mut c, 128 + 10);
+    assert_eq!(bal(&c, &seller), s1 + COIN + bond, "непринятое через 2 суток (здесь 10 блоков) — всё обратно");
+
+    // Сделка без согласия к сроку: монеты владельцу, оба залога сгорают.
+    let d = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 0, amount: 5 * COIN, text: vec![] });
+    let d_id = d.offer_id();
+    c.add_tx(d).unwrap();
+    mine_to(&mut c, 139);
+    c.add_tx(market_tx(&c, &buyer, NodeOp::OfferTake { offer: d_id })).unwrap();
+    mine_to(&mut c, 140);
+    let (s2, burned) = (bal(&c, &seller), c.state.globals.burned_total);
+    mine_to(&mut c, 160);
+    assert!(c.state.offer(&d_id).is_none());
+    assert_eq!(bal(&c, &seller), s2 + 5 * COIN, "замороженные монеты — владельцу");
+    assert!(c.state.globals.burned_total >= burned + 2 * bond, "оба залога сгорели");
+}

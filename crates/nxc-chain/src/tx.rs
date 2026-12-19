@@ -21,6 +21,10 @@ const TRANSFER: u8 = 1;
 const NODE_REGISTER: u8 = 2;
 const NODE_EXIT: u8 = 3;
 const NODE_PROOF: u8 = 4;
+const OFFER_OPEN: u8 = 5;
+const OFFER_CANCEL: u8 = 6;
+const OFFER_TAKE: u8 = 7;
+const DEAL_DONE: u8 = 8;
 /// Путь Меркла в ответе узла: не длиннее (2^32 транзакций хватит с запасом).
 pub const MAX_PROOF_PATH: usize = 32;
 
@@ -44,6 +48,15 @@ pub enum NodeOp {
     /// Ответ на проверку хранения эпохи `epoch`: транзакция из блока вызова, число
     /// транзакций в нём и путь Меркла до его `tx_root`.
     Proof { epoch: u64, tx_count: u32, tx: Vec<u8>, path: Vec<Hash> },
+    /// Рынок (SPEC 4.5, J-083) — те же подписанные транзакции с шапкой отправителя.
+    /// Открыть предложение: заморозить `amount` и залог; `kind` 0 — продаю, 1 — куплю.
+    OfferOpen { kind: u8, amount: u64, text: Vec<u8> },
+    /// Снять непринятое предложение — монеты и залог вернутся.
+    OfferCancel { offer: Hash },
+    /// Принять предложение: внести такой же залог — начинается сделка.
+    OfferTake { offer: Hash },
+    /// Голос участника сделки: передать принявшему `pay` из замороженных. Совпали голоса — сделка закрыта.
+    DealDone { offer: Hash, pay: u64 },
 }
 
 /// Подписанная транзакция узла. Шапка как у перевода: отправитель, nonce, комиссия.
@@ -64,6 +77,10 @@ impl NodeTx {
             NodeOp::Register { .. } => NODE_REGISTER,
             NodeOp::Exit { .. } => NODE_EXIT,
             NodeOp::Proof { .. } => NODE_PROOF,
+            NodeOp::OfferOpen { .. } => OFFER_OPEN,
+            NodeOp::OfferCancel { .. } => OFFER_CANCEL,
+            NodeOp::OfferTake { .. } => OFFER_TAKE,
+            NodeOp::DealDone { .. } => DEAL_DONE,
         });
         b.extend_from_slice(&self.from);
         b.extend_from_slice(&self.nonce.to_le_bytes());
@@ -84,8 +101,24 @@ impl NodeTx {
                     b.extend_from_slice(h);
                 }
             }
+            NodeOp::OfferOpen { kind, amount, text } => {
+                b.push(*kind);
+                b.extend_from_slice(&amount.to_le_bytes());
+                b.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                b.extend_from_slice(text);
+            }
+            NodeOp::OfferCancel { offer } | NodeOp::OfferTake { offer } => b.extend_from_slice(offer),
+            NodeOp::DealDone { offer, pay } => {
+                b.extend_from_slice(offer);
+                b.extend_from_slice(&pay.to_le_bytes());
+            }
         }
         b
+    }
+
+    /// Номер предложения, которое откроет эта транзакция: от отправителя и nonce.
+    pub fn offer_id(&self) -> Hash {
+        nxc_crypto::hash_parts(&[b"offer", &self.from, &self.nonce.to_le_bytes()])
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -220,11 +253,19 @@ impl Tx {
                 let memo = r.take(len)?.to_vec();
                 Self::Transfer(Transfer { chain_id, from, nonce, fee, to, amount, memo, signature: r.array()? })
             }
-            kind @ (NODE_REGISTER | NODE_EXIT | NODE_PROOF) => {
+            kind @ (NODE_REGISTER | NODE_EXIT | NODE_PROOF | OFFER_OPEN | OFFER_CANCEL | OFFER_TAKE | DEAL_DONE) => {
                 let (from, nonce, fee) = (r.array()?, r.u64()?, r.u64()?);
                 let op = match kind {
                     NODE_REGISTER => NodeOp::Register { node_key: r.array()?, payout: r.array()? },
                     NODE_EXIT => NodeOp::Exit { node_key: r.array()? },
+                    OFFER_OPEN => {
+                        let (kind, amount) = (r.byte()?, r.u64()?);
+                        let len = usize::from(u16::from_le_bytes(r.array()?));
+                        NodeOp::OfferOpen { kind, amount, text: r.take(len)?.to_vec() }
+                    }
+                    OFFER_CANCEL => NodeOp::OfferCancel { offer: r.array()? },
+                    OFFER_TAKE => NodeOp::OfferTake { offer: r.array()? },
+                    DEAL_DONE => NodeOp::DealDone { offer: r.array()?, pay: r.u64()? },
                     _ => {
                         let (epoch, tx_count) = (r.u64()?, r.u32()?);
                         let len = usize::from(u16::from_le_bytes(r.array()?));
@@ -360,6 +401,10 @@ mod tests {
             NodeOp::Register { node_key: [1; 32], payout: [2; 32] },
             NodeOp::Exit { node_key: [1; 32] },
             NodeOp::Proof { epoch: 7, tx_count: 9, tx: vec![5; 40], path: vec![[6; 32]; 4] },
+            NodeOp::OfferOpen { kind: 1, amount: 5, text: "продаю".as_bytes().to_vec() },
+            NodeOp::OfferCancel { offer: [3; 32] },
+            NodeOp::OfferTake { offer: [3; 32] },
+            NodeOp::DealDone { offer: [3; 32], pay: 4 },
         ] {
             let t = Tx::Node(NodeTx::signed(&k, 1, 2, 3, op));
             assert_eq!(Tx::decode(&t.encode(), 256), Ok(t.clone()));

@@ -163,6 +163,18 @@ impl NodeClient {
         })
     }
 
+    /// Все предложения и сделки рынка (SPEC 4.5): (номер, предложение).
+    pub fn offers(&mut self) -> std::io::Result<Vec<([u8; 32], nxc_state::Offer)>> {
+        let items = self.ask(&Msg::GetOffers, |m| match m {
+            Msg::Offers(v) => Some(v),
+            _ => None,
+        })?;
+        Ok(items
+            .iter()
+            .filter_map(|b| Some((b.get(..32)?.try_into().ok()?, nxc_state::Offer::from_bytes(&b[32..])?)))
+            .collect())
+    }
+
     pub fn account(&mut self, key: &PublicKey, amount: u64) -> std::io::Result<AccountInfo> {
         self.ask(&Msg::GetAccount { key: *key, amount }, |m| match m {
             Msg::Account { balance, nonce, fee, height, maturing, unlock, light_fee, confirmed } => Some(AccountInfo { balance, nonce, fee, height, maturing, unlock, light_fee, confirmed }),

@@ -96,6 +96,19 @@ pub enum NodeError {
     /// Истории ещё мало — вызова в эту эпоху нет.
     NoChallenge,
     BadProof,
+    /// Рынок (SPEC 4.5): текст длиннее лимита, сумма 0 или неизвестный вид.
+    BadOffer,
+    /// У кошелька уже столько предложений и сделок, сколько можно.
+    TooManyOffers,
+    UnknownOffer,
+    /// Предложение уже приняли (снять или принять второй раз нельзя) или ещё не приняли (голосовать рано).
+    OfferTaken,
+    OfferNotTaken,
+    /// Своё предложение принять нельзя; голосовать могут только двое участников.
+    OwnOffer,
+    NotParticipant,
+    /// Передать можно не больше замороженного.
+    PayTooBig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,6 +557,87 @@ impl Chain {
                     return Err(NodeError::BadProof);
                 }
             }
+            NodeOp::OfferOpen { kind, amount, text } => {
+                if *kind > 1 || *amount == 0 || text.len() as u64 > self.p.market_text_bytes || self.p.market_bond > self.p.market_bond_max {
+                    return Err(NodeError::BadOffer);
+                }
+                if self.offers_of(&t.from) >= self.p.market_offers_per_wallet {
+                    return Err(NodeError::TooManyOffers);
+                }
+            }
+            NodeOp::OfferCancel { offer } => {
+                let o = self.state.offer(offer).ok_or(NodeError::UnknownOffer)?;
+                if o.owner != t.from {
+                    return Err(NodeError::NotOwner);
+                }
+                if o.taker.is_some() {
+                    return Err(NodeError::OfferTaken);
+                }
+            }
+            NodeOp::OfferTake { offer } => {
+                let o = self.state.offer(offer).ok_or(NodeError::UnknownOffer)?;
+                if o.taker.is_some() {
+                    return Err(NodeError::OfferTaken);
+                }
+                if o.owner == t.from {
+                    return Err(NodeError::OwnOffer);
+                }
+                if self.offers_of(&t.from) >= self.p.market_offers_per_wallet {
+                    return Err(NodeError::TooManyOffers);
+                }
+            }
+            NodeOp::DealDone { offer, pay } => {
+                let o = self.state.offer(offer).ok_or(NodeError::UnknownOffer)?;
+                let taker = o.taker.ok_or(NodeError::OfferNotTaken)?;
+                if t.from != o.owner && t.from != taker {
+                    return Err(NodeError::NotParticipant);
+                }
+                if *pay > o.amount {
+                    return Err(NodeError::PayTooBig);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Сколько предложений и сделок у кошелька сейчас (свои и принятые чужие).
+    pub fn offers_of(&self, who: &PublicKey) -> u64 {
+        self.state.offers().filter(|(_, o)| o.owner == *who || o.taker == Some(*who)).count() as u64
+    }
+
+    /// Сколько транзакция узла или рынка замораживает сверх комиссии.
+    fn locked(&self, t: &NodeTx, bond: u64) -> u64 {
+        match &t.op {
+            NodeOp::Register { .. } => bond,
+            NodeOp::OfferOpen { amount, .. } => amount.saturating_add(self.p.market_bond),
+            NodeOp::OfferTake { offer } => self.state.offer(offer).map_or(0, |o| o.bond),
+            _ => 0,
+        }
+    }
+
+    fn credit(&mut self, to: PublicKey, amount: u64) -> Result<(), BlockError> {
+        let mut a = self.state.account(&to);
+        a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
+        self.state.set_account(to, a);
+        Ok(())
+    }
+
+    /// Предложения и сделки, чей срок вышел к блоку `height` (SPEC 4.5): непринятое — всё
+    /// владельцу; сделка без согласия — монеты владельцу, оба залога сгорают.
+    fn expire_offers(&mut self, height: u64) -> Result<(), BlockError> {
+        let due: Vec<(Hash, nxc_state::Offer)> = self.state.offers().filter(|(_, o)| o.expires <= height).map(|(k, o)| (*k, o.clone())).collect();
+        for (id, o) in due {
+            self.state.set_offer(id, None);
+            if o.taker.is_none() {
+                self.credit(o.owner, o.amount + o.bond)?;
+            } else {
+                self.credit(o.owner, o.amount)?;
+                let mut g = self.state.globals;
+                let burn = 2 * o.bond;
+                g.circulating = g.circulating.checked_sub(burn).ok_or(BlockError::Overflow)?;
+                g.burned_total += burn;
+                self.state.set_globals(g);
+            }
         }
         Ok(())
     }
@@ -564,7 +658,7 @@ impl Chain {
             return Err(BlockError::FeeTooLow { required, got: t.fee });
         }
         self.check_node(t, height).map_err(BlockError::Node)?;
-        let locked = if matches!(t.op, NodeOp::Register { .. }) { bond } else { 0 };
+        let locked = self.locked(t, bond);
         let total = t.fee.checked_add(locked).ok_or(BlockError::Overflow)?;
         from.balance = from.balance.checked_sub(total).ok_or(BlockError::InsufficientFunds)?;
         from.nonce += 1;
@@ -576,6 +670,48 @@ impl Chain {
             }
             NodeOp::Exit { node_key } => self.release_node(*node_key, height),
             NodeOp::Proof { .. } => self.state.set_proved(t.from, true),
+            NodeOp::OfferOpen { kind, amount, text } => {
+                let o = nxc_state::Offer {
+                    owner: t.from,
+                    kind: *kind,
+                    amount: *amount,
+                    bond: self.p.market_bond,
+                    text: text.clone(),
+                    taker: None,
+                    expires: height + self.p.market_offer_blocks,
+                    vote_owner: None,
+                    vote_taker: None,
+                };
+                self.state.set_offer(t.offer_id(), Some(o));
+            }
+            NodeOp::OfferCancel { offer } => {
+                let o = self.state.offer(offer).cloned().ok_or(BlockError::Node(NodeError::UnknownOffer))?;
+                self.state.set_offer(*offer, None);
+                self.credit(o.owner, o.amount + o.bond)?;
+            }
+            NodeOp::OfferTake { offer } => {
+                let mut o = self.state.offer(offer).cloned().ok_or(BlockError::Node(NodeError::UnknownOffer))?;
+                o.taker = Some(t.from);
+                o.expires = height + self.p.market_deal_blocks;
+                self.state.set_offer(*offer, Some(o));
+            }
+            NodeOp::DealDone { offer, pay } => {
+                let mut o = self.state.offer(offer).cloned().ok_or(BlockError::Node(NodeError::UnknownOffer))?;
+                if t.from == o.owner {
+                    o.vote_owner = Some(*pay);
+                } else {
+                    o.vote_taker = Some(*pay);
+                }
+                match (o.vote_owner, o.vote_taker, o.taker) {
+                    (Some(a), Some(b), Some(taker)) if a == b => {
+                        // Оба согласны: принявшему — `pay` и его залог, владельцу — остаток и залог.
+                        self.state.set_offer(*offer, None);
+                        self.credit(taker, a + o.bond)?;
+                        self.credit(o.owner, o.amount - a + o.bond)?;
+                    }
+                    _ => self.state.set_offer(*offer, Some(o)),
+                }
+            }
         }
         Ok(())
     }
@@ -676,6 +812,7 @@ impl Chain {
         if height % self.p.node_epoch == self.p.node_epoch - 1 {
             self.end_node_epoch(height)?;
         }
+        self.expire_offers(height)?;
 
         // Созревшее к следующему блоку зачисляется в конце этого: состояние после блока h
         // уже показывает деньги, которые можно тратить в блоке h + 1.
@@ -924,8 +1061,7 @@ impl Chain {
     fn cost(&self, t: &Tx, bond: u64) -> u64 {
         match t {
             Tx::Transfer(t) => t.amount.saturating_add(t.fee),
-            Tx::Node(n) if matches!(n.op, NodeOp::Register { .. }) => n.fee.saturating_add(bond),
-            Tx::Node(n) => n.fee,
+            Tx::Node(n) => n.fee.saturating_add(self.locked(n, bond)),
             Tx::Coinbase { .. } => 0,
         }
     }
@@ -1104,13 +1240,21 @@ impl Chain {
                     break;
                 }
                 if let Tx::Node(n) = t {
-                    let key = match &n.op {
-                        NodeOp::Register { node_key, .. } | NodeOp::Exit { node_key } => *node_key,
-                        NodeOp::Proof { .. } => n.from,
+                    // Одна транзакция на ключ узла, на предложение и (для открытия и принятия) на кошелёк
+                    // в блоке: проверка идёт по состоянию до блока, так они не столкнутся.
+                    let keys: Vec<PublicKey> = match &n.op {
+                        NodeOp::Register { node_key, .. } | NodeOp::Exit { node_key } => vec![*node_key],
+                        NodeOp::Proof { .. } => vec![n.from],
+                        NodeOp::OfferOpen { .. } => vec![hash_parts(&[b"market", &n.from])],
+                        NodeOp::OfferTake { offer } => vec![hash_parts(&[b"market", &n.from]), *offer],
+                        NodeOp::OfferCancel { offer } => vec![*offer],
+                        // Голоса двух участников могут войти в один блок; два голоса одного — нет.
+                        NodeOp::DealDone { offer, .. } => vec![hash_parts(&[b"vote", offer, &n.from])],
                     };
-                    if !with_nodes || self.check_node(n, height).is_err() || !touched_nodes.insert(key) {
+                    if !with_nodes || self.check_node(n, height).is_err() || keys.iter().any(|k| touched_nodes.contains(k)) {
                         break;
                     }
+                    touched_nodes.extend(keys);
                 }
                 if light {
                     *light_count.entry(sender).or_insert(0) += 1;

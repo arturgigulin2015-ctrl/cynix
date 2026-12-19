@@ -30,6 +30,11 @@ pub const COMMANDS: &[&str] = &[
     "sync_start <номер устройства> [секунд] — согласиться и синхронизироваться (нужно согласие на обоих)",
     "sync_items — что пришло с другого устройства",
     "sync_import <номер> <пароль> — добавить пришедший кошелёк (пароль от него)",
+    "market — предложения и сделки рынка (SPEC 4.5)",
+    "offer_open sell|buy <сумма> [текст] — открыть предложение: сумма и залог замораживаются",
+    "offer_cancel <номер> — снять своё непринятое предложение",
+    "offer_take <номер> — принять предложение (вносится такой же залог)",
+    "deal_done <номер> <сколько передать> — согласие закрыть сделку; совпали голоса — монеты ушли",
 ];
 
 struct App {
@@ -44,6 +49,18 @@ struct App {
     sync: Option<([u8; 32], [u8; 32])>,
     /// Кошельки, пришедшие с другого устройства: (имя, зашифрованный файл).
     received: Vec<(String, Vec<u8>)>,
+}
+
+/// Номер предложения из 64 шестнадцатеричных знаков.
+fn n_offers_match(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
 }
 
 fn esc(s: &str) -> String {
@@ -237,6 +254,7 @@ impl App {
             }
             "wallets" | "wallet_add" | "wallet_rename" | "wallet_sync" | "wallet_remove" => self.wallets(r)?,
             "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
+            "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
             other => return Err(Reply::err("unknown_cmd", &format!("нет команды {other}; список — help"))),
         })
     }
@@ -400,6 +418,71 @@ impl App {
         }
         nxc_wallet::registry::save(&self.list, &list).map_err(|e| Reply::err("io", &e.to_string()))?;
         Ok(Reply::ok().num("renamed", renamed).str("peer", &peer.name).num("sent", mine.len() as u64).num("received", self.received.len() as u64))
+    }
+
+    fn market(&mut self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_crypto::wallet_keys::address;
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let me = self.wallet()?.public;
+        let mut n = self.node()?;
+        if r.cmd == "market" {
+            let height = n.account(&me, 0).map_err(off)?.height;
+            let opt = |v: Option<u64>| v.map_or("null".to_string(), |x| esc(&format_atoms(x)));
+            let items: Vec<String> = n
+                .offers()
+                .map_err(off)?
+                .iter()
+                .map(|(id, o)| {
+                    let role = if o.owner == me { "owner" } else if o.taker == Some(me) { "taker" } else { "" };
+                    format!(
+                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{}}}",
+                        esc(&hex(id)),
+                        esc(if o.kind == 0 { "sell" } else { "buy" }),
+                        esc(&format_atoms(o.amount)),
+                        esc(&format_atoms(o.bond)),
+                        esc(&String::from_utf8_lossy(&o.text)),
+                        esc(&address(&o.owner).to_uppercase()),
+                        o.taker.is_some(),
+                        esc(role),
+                        o.expires.saturating_sub(height),
+                        opt(o.vote_owner),
+                        opt(o.vote_taker)
+                    )
+                })
+                .collect();
+            return Ok(Reply::ok().raw("offers", format!("[{}]", items.join(","))).num("height", height));
+        }
+        let id = |i: usize| -> Result<[u8; 32], Reply> {
+            let s = r.need(i, "номер предложения")?;
+            let full = n_offers_match(s);
+            full.ok_or_else(|| Reply::err("bad_offer", "номер предложения — 64 знака из команды market"))
+        };
+        let op = match r.cmd.as_str() {
+            "offer_open" => {
+                let kind = match r.need(0, "sell или buy")? {
+                    "sell" => 0,
+                    "buy" => 1,
+                    _ => return Err(Reply::err("bad_kind", "первое слово — sell (продаю) или buy (куплю)")),
+                };
+                let amount = parse_amount(r.need(1, "сумма")?).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна (пример: 1.5)"))?;
+                NodeOp::OfferOpen { kind, amount, text: r.rest(2).into_bytes() }
+            }
+            "offer_cancel" => NodeOp::OfferCancel { offer: id(0)? },
+            "offer_take" => NodeOp::OfferTake { offer: id(0)? },
+            _ => {
+                let pay = parse_amount(r.need(1, "сколько передать")?).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна"))?;
+                NodeOp::DealDone { offer: id(0)?, pay }
+            }
+        };
+        let w = self.wallet()?;
+        let a = n.account(&w.public, 0).map_err(off)?;
+        let t = w.node_tx(&self.p, op, a.nonce);
+        let fee = t.fee;
+        let offer = t.offer_id();
+        match n.send(t).map_err(off)? {
+            Ok(()) => Ok(amount(Reply::ok().str("offer", &hex(&offer)), "fee", fee)),
+            Err(why) => Err(Reply::err("rejected", &format!("узел не принял: {why}"))),
+        }
     }
 
     fn import(&mut self, r: &Request) -> Result<Reply, Reply> {

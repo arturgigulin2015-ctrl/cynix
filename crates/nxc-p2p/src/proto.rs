@@ -45,6 +45,9 @@ pub enum Msg {
     SyncGet { mailbox: Hash },
     /// `you` — адрес спросившего, каким его видит узел (так устройство узнаёт свой внешний IP).
     SyncBox { you: String, items: Vec<Vec<u8>> },
+    /// Рынок (SPEC 4.5): все предложения и сделки; ответ — `Offers`, в каждом номер (32 байта) и байты предложения.
+    GetOffers,
+    Offers(Vec<Vec<u8>>),
 }
 
 fn hashes(b: &[u8]) -> Vec<Hash> {
@@ -91,6 +94,15 @@ impl Msg {
             Self::Template { seed, block } => (12, [&seed[..], block].concat()),
             Self::SyncPut { mailbox, data } => (13, [&mailbox[..], data].concat()),
             Self::SyncGet { mailbox } => (14, mailbox.to_vec()),
+            Self::GetOffers => (16, Vec::new()),
+            Self::Offers(items) => {
+                let mut b = Vec::new();
+                for x in items {
+                    b.extend_from_slice(&(x.len() as u16).to_le_bytes());
+                    b.extend_from_slice(x);
+                }
+                (17, b)
+            }
             Self::SyncBox { you, items } => {
                 let mut b = Vec::new();
                 for x in std::iter::once(you.as_bytes()).chain(items.iter().map(Vec::as_slice)) {
@@ -143,6 +155,17 @@ impl Msg {
                 }
                 let you = String::from_utf8(parts.remove(0)).map_err(|_| bad("не UTF-8"))?;
                 Self::SyncBox { you, items: parts }
+            }
+            16 if b.is_empty() => Self::GetOffers,
+            17 => {
+                let mut items = Vec::new();
+                let mut i = 0;
+                while i < b.len() {
+                    let n = usize::from(u16::from_le_bytes(b.get(i..i + 2).ok_or_else(|| bad("короткое сообщение"))?.try_into().expect("2 байта")));
+                    items.push(b.get(i + 2..i + 2 + n).ok_or_else(|| bad("короткое сообщение"))?.to_vec());
+                    i += 2 + n;
+                }
+                Self::Offers(items)
             }
             _ => return Err(bad("неизвестное сообщение")),
         })
@@ -232,6 +255,8 @@ mod tests {
             Msg::Template { seed: [8; 32], block: vec![1, 2] },
             Msg::SyncPut { mailbox: [9; 32], data: vec![1, 2, 3] },
             Msg::SyncGet { mailbox: [9; 32] },
+            Msg::GetOffers,
+            Msg::Offers(vec![vec![1, 2], vec![]]),
             Msg::SyncBox { you: "1.2.3.4:5".into(), items: vec![vec![1], vec![]] },
         ];
         let mut buf = Vec::new();
