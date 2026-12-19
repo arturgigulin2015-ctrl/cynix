@@ -512,8 +512,16 @@ impl Node {
                         break "другая сеть или версия протокола".into();
                     }
                     peer.height.store(height, Ordering::Relaxed);
-                    peer.is_node.store(true, Ordering::Relaxed);
+                    let first = !peer.is_node.swap(true, Ordering::Relaxed);
                     *peer.work.lock().expect("вес") = work;
+                    // Новому узлу — наша очередь транзакций (J-086): иначе он не узнает о том,
+                    // что прислали до его подключения (переводы, предложения рынка).
+                    if first {
+                        let txs: Vec<Vec<u8>> = self.chain.lock().expect("цепь").mempool.by_priority().map(|(_, t)| t.encode()).collect();
+                        for t in txs {
+                            peer.send(&Msg::Tx(t));
+                        }
+                    }
                 }
                 Msg::Locator(loc) => peer.send(&self.hashes_after(&loc)),
                 Msg::Hashes { start, hashes } => {
@@ -551,9 +559,13 @@ impl Node {
                         Err(e) => Err(format!("неразборчиво: {e:?}")),
                     };
                     if reply.is_ok() {
+                        log(&format!("транзакция от {addr} принята в очередь — пересылаю пирам"));
                         self.broadcast(&Msg::Tx(bytes), Some(id));
                     }
-                    peer.send(&Msg::TxReply(reply.err().unwrap_or_default()));
+                    // Ответ нужен кошельку; узлу, приславшему из своей очереди, — нет (уже есть — не ошибка).
+                    if !peer.is_node.load(Ordering::Relaxed) {
+                        peer.send(&Msg::TxReply(reply.err().unwrap_or_default()));
+                    }
                 }
                 Msg::SyncPut { mailbox, data } => {
                     if data.len() as u64 > self.p.devsync_item_bytes {
