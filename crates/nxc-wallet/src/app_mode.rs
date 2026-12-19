@@ -511,6 +511,14 @@ impl App {
         let (chain_id, nonce, min) = (self.p.chain_id, a.nonce, base.fee);
         let resign = move |w: &Wallet, f: u64| -> nxc_chain::Tx { nxc_chain::NodeTx::signed(w.keypair(), chain_id, nonce, f, op.clone()).into() };
         let t = resign(w, fee);
+        // Понятная причина вместо `InsufficientFunds`: сколько нужно и сколько есть.
+        let locked = if let nxc_chain::Tx::Node(x) = &t && let NodeOp::OfferOpen { amount, .. } = &x.op { amount + self.p.market_bond } else { 0 };
+        if a.balance < fee + locked {
+            return Err(Reply::err(
+                "not_enough_funds",
+                &format!("не хватает монет: нужно {} (комиссия {}{}), на кошельке {}", format_atoms(fee + locked), format_atoms(fee), if locked > 0 { format!(" + сумма и залог {}", format_atoms(locked)) } else { String::new() }, format_atoms(a.balance)),
+            ));
+        }
         let offer = if let nxc_chain::Tx::Node(x) = &t { x.offer_id() } else { [0; 32] };
         match n.send(t.clone()).map_err(off)? {
             Ok(()) if fast => {
