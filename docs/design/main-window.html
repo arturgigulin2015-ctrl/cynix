@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — набросок главного окна</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css">
+<style>
+body{font-family:system-ui,sans-serif;margin:24px;background:#888;}
+.cx{--bg:#1e2124;--side:#26292d;--card:#2e3236;--tx:#f1f1f1;--mu:#9aa0a6;--ac:#f28c28;--line:#3a3f44;--acbg:#4a3420}
+.cx.light{--bg:#f6f8fb;--side:#ffffff;--card:#ffffff;--tx:#14202e;--mu:#5d6b7a;--ac:#1f6fd1;--line:#dde4ec;--acbg:#e3eefb}
+.cx{max-width:760px;background:var(--bg);color:var(--tx);border-radius:12px;display:grid;grid-template-columns:180px minmax(0,1fr);overflow:hidden;font-size:13px;border:1px solid var(--line)}
+.cx .it{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--mu)}
+.cx .on{background:var(--acbg);color:var(--ac)}
+.cx .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.cx .btn{background:var(--ac);color:#fff;border-radius:8px;padding:7px 12px;font-weight:500;display:inline-flex;gap:6px;align-items:center}
+.cx .gh{border:1px solid var(--line);border-radius:8px;padding:7px 12px;display:inline-flex;gap:6px;align-items:center}
+</style></head><body>
+<!-- Набросок к docs/DESIGN.md: тёмная «профессиональная» тема (чёрно-серый + оранжевый) и светлая (белый + синий). -->
+<p><button onclick="document.getElementById('cx').classList.toggle('light')">Переключить тему</button></p>
+<div class="cx" id="cx">
+ <div style="background:var(--side);padding:12px 10px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:4px">
+  <div style="display:flex;align-items:center;gap:8px;padding:6px 6px 12px;border-bottom:1px solid var(--line);margin-bottom:6px">
+   <div style="width:34px;height:34px;border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:500">К</div>
+   <div><div style="font-weight:500">Кран</div><div style="color:var(--mu);font-size:11px">M1DPQ2…S65U</div></div>
+   <i class="ti ti-chevron-down" style="margin-left:auto;color:var(--mu)"></i>
+  </div>
+  <div class="it on"><i class="ti ti-wallet"></i>Кошелёк</div>
+  <div class="it"><i class="ti ti-pick"></i>Заработок<i class="ti ti-chevron-down" style="margin-left:auto"></i></div>
+  <div class="it" style="padding-left:30px">Майнинг</div>
+  <div class="it" style="padding-left:30px">Узел</div>
+  <div class="it"><i class="ti ti-building-store"></i>Рынок</div>
+  <div style="flex:1;min-height:40px"></div>
+  <div class="it"><i class="ti ti-info-circle"></i>Информация</div>
+  <div class="it"><i class="ti ti-settings"></i>Настройки</div>
+ </div>
+ <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+  <div class="card">
+   <div style="color:var(--mu)">Баланс</div>
+   <div style="font-size:26px;font-weight:500;margin:2px 0">1 342.50 <span style="color:var(--ac)">NXC</span></div>
+   <div style="color:var(--mu);font-size:12px">+0.60 созревает · заблокировано на рынке 31.00</div>
+   <div style="display:flex;gap:8px;margin-top:12px"><span class="btn"><i class="ti ti-arrow-up-right"></i>Отправить</span><span class="gh"><i class="ti ti-arrow-down-left"></i>Получить</span></div>
+  </div>
+  <div class="card">
+   <div style="font-weight:500;margin-bottom:8px">История</div>
+   <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span><i class="ti ti-arrow-down-left" style="color:#3fb950"></i> Получено от M1GD65…</span><span style="color:#3fb950">+3.00</span></div>
+   <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span><i class="ti ti-bolt" style="color:var(--ac)"></i> Быстрый перевод · 12 с</span><span>−10.00</span></div>
+   <div style="display:flex;justify-content:space-between;padding:6px 0"><span><i class="ti ti-pick" style="color:var(--mu)"></i> Награда за блок</span><span style="color:var(--mu)">+0.60 созревает</span></div>
+  </div>
+  <div style="display:flex;gap:14px;color:var(--mu);font-size:11px;border-top:1px solid var(--line);padding-top:8px">
+   <span style="color:var(--ac);font-weight:500">TESTNET</span><span>высота 26</span><span>пиров 2</span><span>майнинг выкл</span>
+  </div>
+ </div>
+</div></body></html>

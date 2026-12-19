@@ -458,7 +458,7 @@ impl App {
                     let role = if o.owner == me { "owner" } else if o.taker == Some(me) { "taker" } else { "" };
                     let pending = o.expires == 0;
                     format!(
-                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{},\"pending\":{}}}",
+                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{},\"pending\":{},\"secs_left\":{}}}",
                         esc(&hex(id)),
                         esc(if o.kind == 0 { "sell" } else { "buy" }),
                         esc(&format_atoms(o.amount)),
@@ -470,7 +470,8 @@ impl App {
                         if pending { 0 } else { o.expires.saturating_sub(height) },
                         opt(o.vote_owner),
                         opt(o.vote_taker),
-                        pending
+                        pending,
+                        if pending { 0 } else { o.expires.saturating_sub(height) * self.p.block_time_secs }
                     )
                 })
                 .collect();

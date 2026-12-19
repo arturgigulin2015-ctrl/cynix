@@ -4,7 +4,7 @@ members = ["crates/nxc-consensus", "crates/nxc-crypto", "crates/nxc-state", "cra
     "crates/nxc-pow", "crates/nxc-miner", "crates/nxc-wallet", "crates/nxc-node", "crates/nxc-launcher", "crates/nxc-sim"]
 
 [workspace.package]
-version = "0.2.5-testnet"
+version = "0.2.6-testnet"
 edition = "2024"
 license = "GPL-3.0-or-later"
 

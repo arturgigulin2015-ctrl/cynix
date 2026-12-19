@@ -586,7 +586,11 @@ impl Launcher {
         let (id, role, taken) = (f("id"), f("role"), f("taken") == "true");
         println!("\n  {} {} NXC, залог {} NXC", if f("kind") == "sell" { "Продаю" } else { "Куплю" }, f("amount_nxc"), f("bond_nxc"));
         println!("  {}", f("text"));
-        println!("  Автор: {}  ·  осталось блоков: {}", f("owner"), f("blocks_left"));
+        // Срок — временем: непринятое предложение живёт 2 суток, начатая сделка — 7 (по блокам сети).
+        let secs: u64 = f("secs_left").parse().unwrap_or(0);
+        let left = if secs >= 86_400 { format!("{} сут {} ч", secs / 86_400, secs % 86_400 / 3600) } else { format!("{} ч {} мин", secs / 3600, secs % 3600 / 60) };
+        let what = if taken { "сделка закроется сама через" } else { "предложение снимется само через" };
+        println!("  Автор: {}  ·  {what} ~{left}", f("owner"));
         let vote = |k: &str| field(o, k).filter(|v| v != "null").unwrap_or_else(|| "—".into());
         if taken {
             println!("  Голоса «сколько передать принявшему»: автор {}, принявший {}", vote("vote_owner"), vote("vote_taker"));
