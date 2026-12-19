@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Готовые сборки: Linux x86_64, Linux ARM (aarch64), Windows x86_64 — J-078.
 # Нужны: cargo-zigbuild и zig (pip install ziglang), цели rustup из списка ниже.
-# ./scripts/release.sh <папка-клона-cynix-releases>
+# ./scripts/release.sh <папка-клона-cynix-releases> [windows|linux-x64|linux-arm64 …] — без списка все три.
+# Отдельно: scripts/build-windows.sh, build-linux-x64.sh, build-linux-arm64.sh.
+# Собираются только программы для людей (не симулятор и не тесты). Библиотеки (crates) cargo
+# скачивает один раз и компилирует под каждую систему сам — внутрь программ, людям качать нечего.
 set -euo pipefail
 OUT=${1:?папка клона cynix-releases}
+shift
+WANT=${*:-windows linux-x64 linux-arm64}
 V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 BINS="nxc-launcher nxc-node nxc-wallet nxc-miner nxc-stratum"
 TMP=$(mktemp -d)
@@ -19,8 +24,13 @@ build() {
   (cd "$TMP/$4" && zip -qr "$OUT/$6/Cynix-$V-$4.zip" Cynix)
 }
 # цель-сборки цель-папки имя-файла-запуска имя-в-zip .exe папка-в-релизах
-build x86_64-unknown-linux-gnu.2.31  x86_64-unknown-linux-gnu  cynix Linux-x64   ""   Linux/x64
-build aarch64-unknown-linux-gnu.2.31 aarch64-unknown-linux-gnu cynix Linux-ARM64 ""   Linux/ARM64
-build x86_64-pc-windows-gnu          x86_64-pc-windows-gnu     Cynix Windows     .exe Windows
+for w in $WANT; do
+  case $w in
+    linux-x64)   build x86_64-unknown-linux-gnu.2.31  x86_64-unknown-linux-gnu  cynix Linux-x64   ""   Linux/x64 ;;
+    linux-arm64) build aarch64-unknown-linux-gnu.2.31 aarch64-unknown-linux-gnu cynix Linux-ARM64 ""   Linux/ARM64 ;;
+    windows)     build x86_64-pc-windows-gnu          x86_64-pc-windows-gnu     Cynix Windows     .exe Windows ;;
+    *) echo "неизвестная сборка: $w (windows, linux-x64, linux-arm64)"; exit 1 ;;
+  esac
+done
 (cd "$OUT" && find . -name '*.zip' | sort | xargs sha256sum > SHA256SUMS.txt)
 rm -rf "$TMP"; echo "готово: $OUT"
