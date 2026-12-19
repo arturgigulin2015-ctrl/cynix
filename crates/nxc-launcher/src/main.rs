@@ -552,7 +552,7 @@ impl Launcher {
                 "3" => {}
                 "1" | "2" => {
                     let kind = if a == "1" { "sell" } else { "buy" };
-                    println!("  Сумма замораживается до конца сделки — в сделке можно передать не больше. Плюс залог; он вернётся, если сделка закрыта по согласию.");
+                    println!("  Сумма замораживается до конца сделки — в сделке можно передать не больше. Плюс залог автора; он вернётся, если предложение снято или сделка закрыта по согласию. Принявшему залог не нужен.");
                     let sum = ui.ask("  Сумма NXC: ")?;
                     let text = ui.ask("  Текст предложения (до 500 байт): ")?;
                     self.market_send(&format!("offer_open {kind} {sum} {text}"));
@@ -602,7 +602,7 @@ impl Launcher {
                 }
             }
             ("", false) => {
-                if ui.yes(&format!("  Принять? Вы внесёте залог {} NXC — он вернётся, если закроете сделку по согласию", f("bond_nxc")))? {
+                if ui.yes("  Принять? Залог вносить не нужно — только комиссия")? {
                     self.market_send(&format!("offer_take {id}"));
                 }
             }
@@ -610,7 +610,7 @@ impl Launcher {
                 if ui.yes("  Открыть чат с участником сделки?")? {
                     self.deal_chat(ui, &id)?;
                 }
-                println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, оба залога сгорают.");
+                println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, его залог сгорает.");
                 let pay = ui.ask(&format!("  Сколько передать принявшему (0…{}, Enter — назад): ", f("amount_nxc")))?;
                 if !pay.is_empty() {
                     self.market_send(&format!("deal_done {id} {pay}"));
@@ -661,10 +661,11 @@ impl Launcher {
         let mining = if m.get("running") == "true" { format!("{} хеш/с, блоков {}", m.get("hashrate"), m.get("blocks_found")) } else { "выключен".into() };
         let sync = if n.get("syncing") == "true" { " (догоняет сеть)" } else { "" };
         let maturing = if b.get("maturing") != "0" && b.ok() { format!(" (+{} созревает)", b.get("maturing_nxc")) } else { String::new() };
+        // Высота сети — в меню «Узел»; здесь то, что важно человеку: сколько заблокировано на рынке.
         format!(
-            "Баланс: {} NXC{maturing} | Высота: {}{sync} | Пиров: {} | Узлов сети: {} | Майнинг: {mining}",
+            "Баланс: {} NXC{maturing} | Заблокировано: {} NXC | Пиров: {}{sync} | Узлов сети: {} | Майнинг: {mining}",
             if b.ok() { b.get("balance_nxc") } else { "?".into() },
-            n.get("height"),
+            if b.ok() { b.get("locked_nxc") } else { "?".into() },
             n.get("peers"),
             n.get("nodes")
         )

@@ -643,7 +643,7 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     assert_eq!(c.add_tx(market_tx(&c, &seller, NodeOp::OfferTake { offer: id })), Err(TxError::Node(NodeError::OwnOffer)));
     assert_eq!(c.add_tx(market_tx(&c, &buyer, NodeOp::DealDone { offer: id, pay: 1 })), Err(TxError::Node(NodeError::OfferNotTaken)));
 
-    // Принять: покупатель вносит такой же залог.
+    // Принять: залога у принявшего нет (J-088) — только комиссия.
     let b0 = bal(&c, &buyer);
     c.add_tx(market_tx(&c, &buyer, NodeOp::OfferTake { offer: id })).unwrap();
     mine_to(&mut c, 124);
@@ -659,7 +659,7 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     mine_to(&mut c, 126);
     assert!(c.state.offer(&id).is_none(), "оба согласны — сделка закрыта");
     let fees = 3 * c.p.min_fee * 200;
-    assert_eq!(bal(&c, &buyer), b0 + 20 * COIN - fees, "покупателю 20 NXC и залог обратно");
+    assert_eq!(bal(&c, &buyer), b0 + 20 * COIN - fees, "покупателю 20 NXC, снимались только комиссии");
     assert_eq!(bal(&c, &seller), before - fee - 20 * COIN - c.p.min_fee * 200, "продавцу остаток 10 и залог");
 
     // Лимит 2 предложения; непринятое снимается и истекает с возвратом.
@@ -689,7 +689,7 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     mine_to(&mut c, 160);
     assert!(c.state.offer(&d_id).is_none());
     assert_eq!(bal(&c, &seller), s2 + 5 * COIN, "замороженные монеты — владельцу");
-    assert!(c.state.globals.burned_total >= burned + 2 * bond, "оба залога сгорели");
+    assert!(c.state.globals.burned_total >= burned + bond, "залог автора сгорел");
 }
 
 #[test]

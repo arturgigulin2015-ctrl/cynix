@@ -211,8 +211,11 @@ impl App {
             "address" => Reply::ok().str("address", &addr_of(self.wallet()?)),
             "balance" => {
                 let key = self.wallet()?.public;
-                let a = self.node()?.account(&key, 0).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
-                amount(amount(Reply::ok(), "balance", a.balance), "maturing", a.maturing).num("unlock_height", a.unlock).num("nonce", a.nonce).num("height", a.height)
+                let mut n = self.node()?;
+                let a = n.account(&key, 0).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
+                // Заблокировано на рынке: свои предложения и сделки — сумма и залог (J-088).
+                let locked: u64 = n.offers().unwrap_or_default().iter().filter(|(_, o)| o.owner == key && o.expires > 0).map(|(_, o)| o.amount + o.bond).sum();
+                amount(amount(amount(Reply::ok(), "balance", a.balance), "maturing", a.maturing), "locked", locked).num("unlock_height", a.unlock).num("nonce", a.nonce).num("height", a.height)
             }
             "fee" | "send" | "send_fast" => {
                 let fast = r.cmd == "send_fast";

@@ -620,7 +620,6 @@ impl Chain {
         match &t.op {
             NodeOp::Register { .. } => bond,
             NodeOp::OfferOpen { amount, .. } => amount.saturating_add(self.p.market_bond),
-            NodeOp::OfferTake { offer } => self.state.offer(offer).map_or(0, |o| o.bond),
             _ => 0,
         }
     }
@@ -633,7 +632,7 @@ impl Chain {
     }
 
     /// Предложения и сделки, чей срок вышел к блоку `height` (SPEC 4.5): непринятое — всё
-    /// владельцу; сделка без согласия — монеты владельцу, оба залога сгорают.
+    /// владельцу; сделка без согласия — монеты владельцу, его залог сгорает (J-088).
     fn expire_offers(&mut self, height: u64) -> Result<(), BlockError> {
         let due: Vec<(Hash, nxc_state::Offer)> = self.state.offers().filter(|(_, o)| o.expires <= height).map(|(k, o)| (*k, o.clone())).collect();
         for (id, o) in due {
@@ -643,7 +642,7 @@ impl Chain {
             } else {
                 self.credit(o.owner, o.amount)?;
                 let mut g = self.state.globals;
-                let burn = 2 * o.bond;
+                let burn = o.bond;
                 g.circulating = g.circulating.checked_sub(burn).ok_or(BlockError::Overflow)?;
                 g.burned_total += burn;
                 self.state.set_globals(g);
@@ -714,9 +713,9 @@ impl Chain {
                 }
                 match (o.vote_owner, o.vote_taker, o.taker) {
                     (Some(a), Some(b), Some(taker)) if a == b => {
-                        // Оба согласны: принявшему — `pay` и его залог, владельцу — остаток и залог.
+                        // Оба согласны: принявшему — `pay`, владельцу — остаток и его залог.
                         self.state.set_offer(*offer, None);
-                        self.credit(taker, a + o.bond)?;
+                        self.credit(taker, a)?;
                         self.credit(o.owner, o.amount - a + o.bond)?;
                     }
                     _ => self.state.set_offer(*offer, Some(o)),
