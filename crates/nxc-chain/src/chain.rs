@@ -196,6 +196,16 @@ fn required_tx_fee(p: &Params, t: &Tx, circulating: u64) -> u64 {
     }
 }
 
+/// Что можно в лёгком блоке (SPEC 3.7): переводы и действия рынка (J-087) — с ними
+/// предложение и сделка доходят без майнеров, как быстрый перевод.
+fn light_tx(t: &Tx) -> bool {
+    match t {
+        Tx::Transfer(_) => true,
+        Tx::Node(n) => matches!(n.op, NodeOp::OfferOpen { .. } | NodeOp::OfferCancel { .. } | NodeOp::OfferTake { .. } | NodeOp::DealDone { .. }),
+        Tx::Coinbase { .. } => false,
+    }
+}
+
 fn u64_at(h: &Hash, i: usize) -> u64 {
     u64::from_le_bytes(h[i..i + 8].try_into().expect("8 байт"))
 }
@@ -1085,7 +1095,7 @@ impl Chain {
         self.build_template([0; 32], timestamp, Algo::RandomX, false, true)
     }
 
-    /// Сколько переводов каждого отправителя было в лёгких блоках за `light_window_secs`
+    /// Сколько транзакций (переводов и действий рынка) каждого отправителя было в лёгких блоках за `light_window_secs`
     /// до метки `ts` на ветке, кончающейся блоком `parent` (J-066).
     fn recent_light(&self, parent: &Hash, ts: u64) -> HashMap<PublicKey, u64> {
         let mut out = HashMap::new();
@@ -1098,8 +1108,8 @@ impl Chain {
             }
             if h.algo == LIGHT_ALGO {
                 for t in &e.block.txs {
-                    if let Tx::Transfer(x) = t {
-                        *out.entry(x.from).or_insert(0) += 1;
+                    if let Some((from, _, _)) = t.signer() {
+                        *out.entry(from).or_insert(0) += 1;
                     }
                 }
             }
@@ -1149,13 +1159,13 @@ impl Chain {
         if h.tx_root != tx_root(&b.txs) {
             return Err(BlockError::BadTxRoot);
         }
-        if b.txs.is_empty() || b.txs.len() as u64 > self.p.light_max_txs || !b.txs.iter().all(|t| matches!(t, Tx::Transfer(_))) {
+        if b.txs.is_empty() || b.txs.len() as u64 > self.p.light_max_txs || !b.txs.iter().all(light_tx) {
             return Err(BlockError::LightTxs);
         }
         let mut per: HashMap<PublicKey, u64> = HashMap::new();
         for t in &b.txs {
-            if let Tx::Transfer(x) = t {
-                let n = per.entry(x.from).or_insert(0);
+            if let Some((from, _, _)) = t.signer() {
+                let n = per.entry(from).or_insert(0);
                 *n += 1;
                 if *n > self.p.light_max_per_sender {
                     return Err(BlockError::LightTxs);
@@ -1174,16 +1184,21 @@ impl Chain {
         let mut fees = 0u64;
         let sigs = signatures_ok(&b.txs);
         let mut count = self.recent_light(&b.header.prev_hash, b.header.timestamp);
+        let bond = self.bond_at(height);
         for (tx, sig_ok) in b.txs.iter().zip(sigs) {
-            let Tx::Transfer(t) = tx else { return Err(BlockError::LightTxs) };
-            let k = count.entry(t.from).or_insert(0);
-            let required = required_for(&self.p, t, circ) + self.light_surcharge(*k);
+            let Some((from, _, fee)) = tx.signer().filter(|_| light_tx(tx)) else { return Err(BlockError::LightTxs) };
+            let k = count.entry(from).or_insert(0);
+            let required = required_tx_fee(&self.p, tx, circ) + self.light_surcharge(*k);
             *k += 1;
-            if t.fee < required {
-                return Err(BlockError::FeeTooLow { required, got: t.fee });
+            if fee < required {
+                return Err(BlockError::FeeTooLow { required, got: fee });
             }
-            self.apply_transfer(t, circ, sig_ok)?;
-            fees = fees.checked_add(t.fee).ok_or(BlockError::Overflow)?;
+            match tx {
+                Tx::Transfer(t) => self.apply_transfer(t, circ, sig_ok)?,
+                Tx::Node(n) => self.apply_node(n, circ, sig_ok, height, bond)?,
+                Tx::Coinbase { .. } => return Err(BlockError::LightTxs),
+            }
+            fees = fees.checked_add(fee).ok_or(BlockError::Overflow)?;
         }
         let (epoch, _, _) = payout(&self.p, &g, height, 0);
         g.epoch_reward = epoch;
@@ -1193,6 +1208,7 @@ impl Chain {
         if height % self.p.node_epoch == self.p.node_epoch - 1 {
             self.end_node_epoch(height)?;
         }
+        self.expire_offers(height)?;
         for (addr, amount) in self.state.take_matured(height + 1) {
             let mut a = self.state.account(&addr);
             a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
@@ -1234,7 +1250,7 @@ impl Chain {
                 let surcharge = if light { self.light_surcharge(light_count.get(&sender).copied().unwrap_or(0)) } else { 0 };
                 let light_full = light
                     && (picked.len() as u64 >= self.p.light_max_txs
-                        || !matches!(t, Tx::Transfer(_))
+                        || !light_tx(t)
                         || in_block.get(&sender).copied().unwrap_or(0) >= self.p.light_max_per_sender);
                 if light_full || nonce != acc.nonce || total > acc.balance || fee < required_tx_fee(&self.p, t, circ) + surcharge || size > budget {
                     break;
@@ -1251,7 +1267,7 @@ impl Chain {
                         // Голоса двух участников могут войти в один блок; два голоса одного — нет.
                         NodeOp::DealDone { offer, .. } => vec![hash_parts(&[b"vote", offer, &n.from])],
                     };
-                    if !with_nodes || self.check_node(n, height).is_err() || keys.iter().any(|k| touched_nodes.contains(k)) {
+                    if !(with_nodes || light) || self.check_node(n, height).is_err() || keys.iter().any(|k| touched_nodes.contains(k)) {
                         break;
                     }
                     touched_nodes.extend(keys);

@@ -555,7 +555,7 @@ impl Launcher {
                     println!("  Сумма замораживается до конца сделки — в сделке можно передать не больше. Плюс залог; он вернётся, если сделка закрыта по согласию.");
                     let sum = ui.ask("  Сумма NXC: ")?;
                     let text = ui.ask("  Текст предложения (до 500 байт): ")?;
-                    say(&self.wallet().call(&format!("offer_open {kind} {sum} {text}")), "Предложение отправлено — появится в следующем блоке.");
+                    self.market_send(&format!("offer_open {kind} {sum} {text}"));
                 }
                 other => {
                     let Some(o) = other.parse::<usize>().ok().and_then(|k| k.checked_sub(FIRST)).and_then(|k| list.get(k)) else {
@@ -565,6 +565,19 @@ impl Launcher {
                     self.offer_screen(ui, o)?;
                 }
             }
+        }
+    }
+
+    /// Действие рынка: в тестовой сети кошелёк сам находит лёгкий блок (J-087) — ждём с бегущим значком.
+    fn market_send(&mut self, cmd: &str) {
+        let r = self.ticking(cmd, "Записываю в сеть… (через 5 с кошелёк сам ищет лёгкий блок)");
+        if !r.ok() {
+            println!("  ✘ {}", r.text());
+        } else if r.get("how").is_empty() {
+            println!("  ✔ Отправлено — запишется в следующем блоке. Комиссия {} NXC.", r.get("fee_nxc"));
+        } else {
+            let how = if r.get("how") == "light" { "лёгкий блок нашёл ваш кошелёк" } else { "записал обычный блок майнера" };
+            println!("  ✔ Записано за {} с — {how}. Комиссия {} NXC.", r.get("seconds"), r.get("fee_nxc"));
         }
     }
 
@@ -585,12 +598,12 @@ impl Launcher {
         match (role.as_str(), taken) {
             ("owner", false) => {
                 if ui.yes("  Снять предложение? Монеты и залог вернутся")? {
-                    say(&self.wallet().call(&format!("offer_cancel {id}")), "Снятие отправлено.");
+                    self.market_send(&format!("offer_cancel {id}"));
                 }
             }
             ("", false) => {
                 if ui.yes(&format!("  Принять? Вы внесёте залог {} NXC — он вернётся, если закроете сделку по согласию", f("bond_nxc")))? {
-                    say(&self.wallet().call(&format!("offer_take {id}")), "Принятие отправлено — сделка начнётся в следующем блоке.");
+                    self.market_send(&format!("offer_take {id}"));
                 }
             }
             ("owner" | "taker", true) => {
@@ -600,7 +613,7 @@ impl Launcher {
                 println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, оба залога сгорают.");
                 let pay = ui.ask(&format!("  Сколько передать принявшему (0…{}, Enter — назад): ", f("amount_nxc")))?;
                 if !pay.is_empty() {
-                    say(&self.wallet().call(&format!("deal_done {id} {pay}")), "Согласие отправлено.");
+                    self.market_send(&format!("deal_done {id} {pay}"));
                 }
             }
             _ => ui.pause()?,

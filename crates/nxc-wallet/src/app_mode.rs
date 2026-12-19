@@ -91,13 +91,16 @@ impl App {
     /// блок самим. «Записан» — только когда узел подтвердил: транзакций счёта в блоках больше,
     /// чем nonce перевода (J-068). Если перевода нет в заготовке (комиссия быстрого перевода
     /// успела вырасти), он переподписывается с новой комиссией. Возвращает (кто: light/block, секунд, комиссия).
-    fn deliver(&self, t: nxc_chain::Transfer) -> Result<(&'static str, u64, u64), Reply> {
+    /// `resign` — та же транзакция с другой комиссией; `want` — нужная комиссия быстрого
+    /// пути по ответу узла. Так же доходят и действия рынка (J-087).
+    fn deliver(&self, t: nxc_chain::Tx, resign: &dyn Fn(&Wallet, u64) -> nxc_chain::Tx, want: &dyn Fn(&nxc_wallet::AccountInfo) -> u64) -> Result<(&'static str, u64, u64), Reply> {
         let w = self.wallet()?;
         let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
         let start = std::time::Instant::now();
         let limit = std::time::Duration::from_secs(600);
-        let (nonce, to, sum) = (t.nonce, t.to, t.amount);
-        let (mut id, mut fee) = (t.id(), t.fee);
+        let Some((_, nonce, fee0)) = t.signer() else { return Err(Reply::err("bad_tx", "без подписи")) };
+        let sum = if let nxc_chain::Tx::Transfer(x) = &t { x.amount } else { 0 };
+        let (mut id, mut fee) = (t.id(), fee0);
         std::thread::sleep(std::time::Duration::from_secs(5));
         let mut ours = false;
         while start.elapsed() < limit {
@@ -107,13 +110,13 @@ impl App {
                 return Ok((if ours { "light" } else { "block" }, start.elapsed().as_secs(), fee));
             }
             let tpl = n.light_template(&self.p).map_err(off)?;
-            let mine = tpl.filter(|b| b.txs.iter().any(|t| matches!(t, nxc_chain::Tx::Transfer(x) if x.id() == id)));
+            let mine = tpl.filter(|b| b.txs.iter().any(|t| t.id() == id));
             let Some(b) = mine else {
-                // Перевода нет в заготовке: комиссия быстрого перевода выросла — переподписать дороже.
-                if a.light_fee > fee {
-                    let t = w.transfer(&self.p, to, sum, a.light_fee, nonce);
+                // Транзакции нет в заготовке: комиссия быстрого пути выросла — переподписать дороже.
+                if want(&a) > fee {
+                    let t = resign(w, want(&a));
                     if let Ok(Ok(())) = n.send(t.clone()) {
-                        (id, fee) = (t.id(), t.fee);
+                        (id, fee) = (t.id(), want(&a));
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -239,7 +242,8 @@ impl App {
                 let id = t.id();
                 match n.send(t.clone()).map_err(|e| Reply::err("node_offline", &e.to_string()))? {
                     Ok(()) if fast => {
-                        let (how, secs, paid) = self.deliver(t)?;
+                        let p = self.p.clone();
+                        let (how, secs, paid) = self.deliver(t.into(), &|w, f| w.transfer(&p, to, sum, f, a.nonce).into(), &|a| a.light_fee)?;
                         amount(amount(Reply::ok().str("tx", &hex(&id)), "amount", sum), "fee", paid).str("how", how).num("seconds", secs)
                     }
                     Ok(()) => amount(amount(Reply::ok().str("tx", &hex(&id)), "amount", sum), "fee", fee),
@@ -493,10 +497,22 @@ impl App {
         };
         let w = self.wallet()?;
         let a = n.account(&w.public, 0).map_err(off)?;
-        let t = w.node_tx(&self.p, op, a.nonce);
-        let fee = t.fee;
-        let offer = t.offer_id();
-        match n.send(t).map_err(off)? {
+        let base = w.node_tx(&self.p, op.clone(), a.nonce);
+        // В тестовой сети — сразу с доплатой быстрого пути: кошелёк сам найдёт лёгкий блок (J-087).
+        // Доплата = комиссия быстрого перевода минус обычная комиссия перевода того же размера.
+        let p = self.p.clone();
+        let surcharge = move |a: &nxc_wallet::AccountInfo| a.light_fee.saturating_sub(nxc_consensus::fee::required_fee(&p, 0, nxc_chain::tx::TRANSFER_BASE_BYTES, 0));
+        let fast = self.p.light_blocks;
+        let fee = if fast { base.fee + surcharge(&a) } else { base.fee };
+        let (chain_id, nonce, min) = (self.p.chain_id, a.nonce, base.fee);
+        let resign = move |w: &Wallet, f: u64| -> nxc_chain::Tx { nxc_chain::NodeTx::signed(w.keypair(), chain_id, nonce, f, op.clone()).into() };
+        let t = resign(w, fee);
+        let offer = if let nxc_chain::Tx::Node(x) = &t { x.offer_id() } else { [0; 32] };
+        match n.send(t.clone()).map_err(off)? {
+            Ok(()) if fast => {
+                let (how, secs, paid) = self.deliver(t, &resign, &|a| min + surcharge(a))?;
+                Ok(amount(Reply::ok().str("offer", &hex(&offer)).str("how", how).num("seconds", secs), "fee", paid))
+            }
             Ok(()) => Ok(amount(Reply::ok().str("offer", &hex(&offer)), "fee", fee)),
             Err(why) => Err(Reply::err("rejected", &format!("узел не принял: {why}"))),
         }

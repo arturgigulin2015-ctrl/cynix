@@ -691,3 +691,33 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     assert_eq!(bal(&c, &seller), s2 + 5 * COIN, "замороженные монеты — владельцу");
     assert!(c.state.globals.burned_total >= burned + 2 * bond, "оба залога сгорели");
 }
+
+#[test]
+fn market_offer_goes_in_light_block_without_miners() {
+    use nxc_chain::NodeOp;
+    use nxc_consensus::amount::COIN;
+    let mut p = nxc_consensus::params::TESTNET.clone();
+    p.light_difficulty = 64;
+    let funds: &'static [([u8; 32], u64)] = Box::leak(vec![(key(1).public(), 100 * COIN)].into_boxed_slice());
+    p.genesis_funds = funds;
+    let mut c = Chain::new(p.clone(), T0);
+    let op = NodeOp::OfferOpen { kind: 0, amount: 30 * COIN, text: "продаю 30 NXC".as_bytes().to_vec() };
+    let size = nxc_chain::NodeTx::signed(&key(1), p.chain_id, 0, 0, op.clone()).size();
+    let min = required_fee(&p, 0, size, c.state.globals.circulating);
+    // Без доплаты — в лёгкий блок не берётся; с доплатой — берётся.
+    c.add_tx(nxc_chain::NodeTx::signed(&key(1), p.chain_id, 0, min, op.clone())).unwrap();
+    let ts = T0 + p.light_gap_secs;
+    assert!(c.light_template(ts).is_none());
+    let t = nxc_chain::NodeTx::signed(&key(1), p.chain_id, 0, min + p.light_surcharge, op);
+    let id = t.offer_id();
+    let mut c = Chain::new(p.clone(), T0);
+    c.add_tx(t).unwrap();
+    let mut b = c.light_template(ts).expect("предложение — в лёгком блоке");
+    while !c.light_pow_ok(&b.header) {
+        b.header.nonce += 1;
+    }
+    assert_eq!(c.submit(b, ts), Ok(Accepted::Extended));
+    let o = c.state.offer(&id).expect("предложение записано без майнера");
+    assert_eq!((o.amount, o.bond), (30 * COIN, p.market_bond));
+    assert_eq!(c.state.account(&key(1).public()).balance, 100 * COIN - 30 * COIN - p.market_bond - min - p.light_surcharge);
+}
