@@ -589,6 +589,9 @@ impl Launcher {
                 }
             }
             ("owner" | "taker", true) => {
+                if ui.yes("  Открыть чат с участником сделки?")? {
+                    self.deal_chat(ui, &id)?;
+                }
                 println!("  Когда оба получили своё — оба пишут одну и ту же сумму, и монеты уходят. Не договорились к сроку — монеты автору, оба залога сгорают.");
                 let pay = ui.ask(&format!("  Сколько передать принявшему (0…{}, Enter — назад): ", f("amount_nxc")))?;
                 if !pay.is_empty() {
@@ -598,6 +601,34 @@ impl Launcher {
             _ => ui.pause()?,
         }
         Ok(())
+    }
+
+    /// Чат сделки (J-084): Enter — обновить, текст — отправить, 0 — выйти.
+    fn deal_chat(&mut self, ui: &mut Ui, id: &str) -> Result<(), Quit> {
+        let mut shown = 0;
+        let mut cmd = format!("chat_read {id}");
+        println!("  Чат сделки. Сообщения зашифрованы, узлы их не читают. Enter — обновить, 0 — выйти.");
+        loop {
+            let r = self.wallet().call(&cmd);
+            if !r.ok() {
+                println!("  ✘ {}", r.text());
+            } else {
+                let msgs = items(&r.0, "messages");
+                for m in msgs.iter().skip(shown) {
+                    let who = if field(m, "from").as_deref() == Some("me") { "Вы" } else { "Собеседник" };
+                    println!("  {who}: {}", field(m, "text").unwrap_or_default());
+                }
+                shown = msgs.len();
+                if r.get("peer_online") != "true" {
+                    println!("  (собеседник ещё не открывал чат)");
+                }
+            }
+            let line = ui.ask("  > ")?;
+            if line == "0" {
+                return Ok(());
+            }
+            cmd = if line.is_empty() { format!("chat_read {id}") } else { format!("chat_send {id} {line}") };
+        }
     }
 
     fn wallet(&mut self) -> &mut App {

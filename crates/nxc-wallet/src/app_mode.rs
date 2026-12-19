@@ -35,6 +35,8 @@ pub const COMMANDS: &[&str] = &[
     "offer_cancel <номер> — снять своё непринятое предложение",
     "offer_take <номер> — принять предложение (вносится такой же залог)",
     "deal_done <номер> <сколько передать> — согласие закрыть сделку; совпали голоса — монеты ушли",
+    "chat_send <номер> <текст> — сообщение второму участнику сделки (шифр, через узлы)",
+    "chat_read <номер> — сообщения сделки (новые подтягиваются с узла)",
 ];
 
 struct App {
@@ -49,6 +51,10 @@ struct App {
     sync: Option<([u8; 32], [u8; 32])>,
     /// Кошельки, пришедшие с другого устройства: (имя, зашифрованный файл).
     received: Vec<(String, Vec<u8>)>,
+    /// Ключ чата сделок — из слов открытого кошелька (J-084).
+    chat: Option<x25519_dalek::StaticSecret>,
+    /// Переписка по сделкам: номер → (моё ли, номер сообщения, текст).
+    chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
 }
 
 /// Номер предложения из 64 шестнадцатеричных знаков.
@@ -62,6 +68,9 @@ fn n_offers_match(s: &str) -> Option<[u8; 32]> {
     }
     Some(out)
 }
+
+/// Сообщение чата: моё ли, номер, текст.
+type Message = (bool, [u8; 12], String);
 
 fn esc(s: &str) -> String {
     nxc_p2p::app::json_str(s)
@@ -157,6 +166,7 @@ impl App {
                 let w = self.save(&words, &r.rest(0))?;
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
+                self.chat = Some(nxc_wallet::chat::secret(&words));
                 self.wallet = Some(w);
                 reply
             }
@@ -168,6 +178,7 @@ impl App {
                 let w = self.save(&words, &r.rest(12))?;
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
+                self.chat = Some(nxc_wallet::chat::secret(&words));
                 self.wallet = Some(w);
                 reply
             }
@@ -183,12 +194,15 @@ impl App {
                 let w = Wallet::from_words(&self.p, &words, "", 0, 0).map_err(|e| Reply::err("bad_file", &format!("слова в файле испорчены: {e:?}")))?;
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
+                self.chat = Some(nxc_wallet::chat::secret(&words));
                 self.wallet = Some(w);
                 reply
             }
             "lock" => {
                 self.wallet = None;
                 self.sync = None;
+                self.chat = None;
+                self.chats.clear();
                 Reply::ok()
             }
             "address" => Reply::ok().str("address", &addr_of(self.wallet()?)),
@@ -255,6 +269,7 @@ impl App {
             "wallets" | "wallet_add" | "wallet_rename" | "wallet_sync" | "wallet_remove" => self.wallets(r)?,
             "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
             "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
+            "chat_send" | "chat_read" => self.chat(r)?,
             other => return Err(Reply::err("unknown_cmd", &format!("нет команды {other}; список — help"))),
         })
     }
@@ -485,6 +500,51 @@ impl App {
         }
     }
 
+    /// Чат сделки: опубликовать свой ключ, найти ключ второго участника, забрать и отправить сообщения.
+    fn chat(&mut self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_wallet::chat;
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let offer = n_offers_match(r.need(0, "номер сделки")?).ok_or_else(|| Reply::err("bad_offer", "номер сделки — 64 знака из market"))?;
+        let secret = self.chat.clone().ok_or_else(|| Reply::err("locked", "кошелёк заблокирован — нужна команда unlock"))?;
+        let w = self.wallet()?;
+        let (me, kp) = (w.public, w.keypair().clone());
+        let mut n = self.node()?;
+        let o = n.offers().map_err(off)?.into_iter().find(|(id, _)| *id == offer).map(|(_, o)| o).ok_or_else(|| Reply::err("bad_offer", "такой сделки нет (закрыта или не начата)"))?;
+        let peer = match o.taker {
+            Some(t) if o.owner == me => t,
+            Some(t) if t == me => o.owner,
+            Some(_) => return Err(Reply::err("not_participant", "вы не участник этой сделки")),
+            None => return Err(Reply::err("not_taken", "предложение ещё никто не принял")),
+        };
+        n.sync_put(chat::key_box(&offer), chat::key_note(&kp, &offer, &secret)).map_err(off)?;
+        let (_, keys) = n.sync_get(chat::key_box(&offer)).map_err(off)?;
+        let peer_key = chat::find_key(&keys, &offer, &peer);
+        let history = self.chats.entry(offer).or_default();
+        if let Some(pk) = peer_key {
+            let (_, msgs) = n.sync_get(chat::msg_box(&offer, &peer)).map_err(off)?;
+            for m in msgs {
+                if let Some((id, text)) = chat::open(&secret, &pk, &offer, &m)
+                    && !history.iter().any(|(_, x, _)| *x == id)
+                {
+                    history.push((false, id, text));
+                }
+            }
+        }
+        if r.cmd == "chat_send" {
+            let text = r.rest(1);
+            let pk = peer_key.ok_or_else(|| Reply::err("peer_offline", "второй участник ещё не открывал чат — попробуйте позже"))?;
+            if text.len() > 400 {
+                return Err(Reply::err("too_long", "сообщение длиннее 400 байт"));
+            }
+            let sealed = chat::seal(&secret, &pk, &offer, &text);
+            let id: [u8; 12] = sealed[..12].try_into().expect("12 байт");
+            n.sync_put(chat::msg_box(&offer, &me), sealed).map_err(off)?;
+            history.push((true, id, text));
+        }
+        let items: Vec<String> = history.iter().map(|(mine, _, t)| format!("{{\"from\":{},\"text\":{}}}", esc(if *mine { "me" } else { "peer" }), esc(t))).collect();
+        Ok(Reply::ok().bool("peer_online", peer_key.is_some()).raw("messages", format!("[{}]", items.join(","))))
+    }
+
     fn import(&mut self, r: &Request) -> Result<Reply, Reply> {
         let i = r.need(0, "номер")?.parse::<usize>().ok().filter(|n| (1..=self.received.len()).contains(n)).ok_or_else(|| Reply::err("bad_number", "нет такого номера"))? - 1;
         let (name, data) = self.received[i].clone();
@@ -507,7 +567,7 @@ impl App {
 
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new() };
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new() };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

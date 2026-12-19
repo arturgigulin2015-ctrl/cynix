@@ -8,6 +8,7 @@
 pub mod keystore;
 pub mod registry;
 pub mod sync;
+pub mod chat;
 
 use std::io::BufReader;
 use std::net::TcpStream;

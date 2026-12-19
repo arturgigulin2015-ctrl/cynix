@@ -15,6 +15,8 @@ nxc-p2p = { path = "../nxc-p2p" }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 getrandom = "0.3"
+# Чат сделки (J-084): общий ключ двух кошельков по Диффи — Хеллману на кривой 25519.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 rpassword = "7"
 
 [lints]

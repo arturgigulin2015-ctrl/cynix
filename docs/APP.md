@@ -83,6 +83,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `sync_start <id> [секунд]` | согласие этого устройства; ждёт согласия того, соединяется напрямую, обменивается кошельками | `peer`, `sent`, `received` (новых), `renamed` |
 | `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`}], `height` |
 | `offer_open sell\|buy <сумма> [текст]` / `offer_cancel <id>` / `offer_take <id>` / `deal_done <id> <сколько>` | открыть, снять, принять, согласие закрыть | `offer`, `fee` |
+| `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, через узлы, J-084) | `peer_online`, `messages`: [{`from`: me/peer, `text`}] |
 | `sync_items` / `sync_import <n> <пароль>` | пришедшие новые кошельки / добавить (пароль от того кошелька) | `items` / `already`, `name`, `path` |
 Коды ошибок: `locked`, `bad_password`, `weak_password`, `file_exists`, `no_file`, `bad_words`, `bad_address`, `bad_amount`, `not_enough_funds`, `rejected` (узел не принял, причина в `text`), `node_offline`, `missing_arg`, `sync_off`, `no_answer`, `no_direct` (устройства не видят друг друга напрямую), `transfer`.
 
