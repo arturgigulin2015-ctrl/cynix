@@ -537,6 +537,7 @@ impl Launcher {
                 let f = |k: &str| field(o, k).unwrap_or_default();
                 let kind = if f("kind") == "sell" { "продаю" } else { "куплю " };
                 let state = match (f("role").as_str(), f("taken") == "true") {
+                    _ if f("pending") == "true" => "ждёт блока",
                     ("owner", false) => "ваше",
                     ("owner" | "taker", true) => "ваша сделка",
                     (_, true) => "идёт сделка",
@@ -576,6 +577,10 @@ impl Launcher {
         let vote = |k: &str| field(o, k).filter(|v| v != "null").unwrap_or_else(|| "—".into());
         if taken {
             println!("  Голоса «сколько передать принявшему»: автор {}, принявший {}", vote("vote_owner"), vote("vote_taker"));
+        }
+        if f("pending") == "true" {
+            println!("  Предложение ещё не в блоке: его запишет следующий блок майнера. Узел на сервере не майнит — включите майнинг (пункт 2), если блоков долго нет.");
+            return ui.pause();
         }
         match (role.as_str(), taken) {
             ("owner", false) => {
@@ -903,9 +908,23 @@ fn main() {
     if !matches!(net.as_str(), "regtest" | "testnet") {
         fail("сеть: regtest или testnet");
     }
-    let dir = get("--dir").map_or_else(|| expand(&format!("~/.cynix/{net}")), |d| expand(&d));
+    let (host, base) = if net == "regtest" { ("127.0.0.1", 19_400u16) } else { ("0.0.0.0", 9_333) };
+    // Второе окно в тестовой сети (J-085): порт занят первым — берём следующий порт и свою
+    // папку (`testnet-2`, …): своя цепь, свой кошелёк, свой список кошельков.
+    let copy = if get("--dir").is_none() && get("--listen").is_none() && net == "testnet" {
+        (0..9u16).find(|k| std::net::TcpListener::bind((host, base + k)).is_ok()).unwrap_or(0)
+    } else {
+        0
+    };
+    if copy > 0 {
+        println!("Cynix уже открыт — это окно № {}: отдельная папка и порт {}.", copy + 1, base + copy);
+    }
+    let dir = get("--dir").map_or_else(
+        || expand(&if copy == 0 { format!("~/.cynix/{net}") } else { format!("~/.cynix/{net}-{}", copy + 1) }),
+        |d| expand(&d),
+    );
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&format!("папка {}: {e}", dir.display())));
-    let listen = get("--listen").unwrap_or_else(|| if net == "regtest" { "127.0.0.1:19400".into() } else { "0.0.0.0:9333".into() });
+    let listen = get("--listen").unwrap_or_else(|| format!("{host}:{}", base + copy));
     let port = listen.rsplit_once(':').map_or("19400", |(_, p)| p);
     let node_addr = format!("127.0.0.1:{port}");
 

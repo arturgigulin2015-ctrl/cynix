@@ -449,8 +449,9 @@ impl App {
                 .iter()
                 .map(|(id, o)| {
                     let role = if o.owner == me { "owner" } else if o.taker == Some(me) { "taker" } else { "" };
+                    let pending = o.expires == 0;
                     format!(
-                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{}}}",
+                        "{{\"id\":{},\"kind\":{},\"amount_nxc\":{},\"bond_nxc\":{},\"text\":{},\"owner\":{},\"taken\":{},\"role\":{},\"blocks_left\":{},\"vote_owner\":{},\"vote_taker\":{},\"pending\":{}}}",
                         esc(&hex(id)),
                         esc(if o.kind == 0 { "sell" } else { "buy" }),
                         esc(&format_atoms(o.amount)),
@@ -459,9 +460,10 @@ impl App {
                         esc(&address(&o.owner).to_uppercase()),
                         o.taker.is_some(),
                         esc(role),
-                        o.expires.saturating_sub(height),
+                        if pending { 0 } else { o.expires.saturating_sub(height) },
                         opt(o.vote_owner),
-                        opt(o.vote_taker)
+                        opt(o.vote_taker),
+                        pending
                     )
                 })
                 .collect();

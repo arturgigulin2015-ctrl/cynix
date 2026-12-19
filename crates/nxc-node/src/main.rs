@@ -625,7 +625,21 @@ impl Node {
                 }
                 Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) => {}
                 Msg::GetOffers => {
-                    let items = self.chain.lock().expect("цепь").state.offers().map(|(id, o)| [&id[..], &o.bytes()].concat()).collect();
+                    // Предложения из блоков и ещё ждущие блока (в мемпуле): у ждущих срок 0 — так
+                    // кошелёк показывает «ждёт блока», а принять их пока нельзя.
+                    let items = {
+                        let c = self.chain.lock().expect("цепь");
+                        let mut v: Vec<Vec<u8>> = c.state.offers().map(|(id, o)| [&id[..], &o.bytes()].concat()).collect();
+                        for (_, t) in c.mempool.by_priority() {
+                            if let Tx::Node(n) = t
+                                && let nxc_chain::NodeOp::OfferOpen { kind, amount, text } = &n.op
+                            {
+                                let o = nxc_state::Offer { owner: n.from, kind: *kind, amount: *amount, bond: self.p.market_bond, text: text.clone(), taker: None, expires: 0, vote_owner: None, vote_taker: None };
+                                v.push([&n.offer_id()[..], &o.bytes()].concat());
+                            }
+                        }
+                        v
+                    };
                     peer.send(&Msg::Offers(items));
                 }
                 Msg::Ping(n) => peer.send(&Msg::Pong(n)),
