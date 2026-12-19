@@ -615,6 +615,17 @@ impl Chain {
         self.state.offers().filter(|(_, o)| o.owner == *who || o.taker == Some(*who)).count() as u64
     }
 
+    /// Комиссию принявшего (принять, голос) платит залог предложения (J-090): у покупателя
+    /// монет может не быть вовсе. Пока залога хватает; не хватает — платит он сам.
+    fn offer_pays_fee(&self, t: &NodeTx) -> bool {
+        let (offer, take) = match &t.op {
+            NodeOp::OfferTake { offer } => (offer, true),
+            NodeOp::DealDone { offer, .. } => (offer, false),
+            _ => return false,
+        };
+        self.state.offer(offer).is_some_and(|o| (if take { o.taker.is_none() && o.owner != t.from } else { o.taker == Some(t.from) }) && o.bond >= t.fee)
+    }
+
     /// Сколько транзакция узла или рынка замораживает сверх комиссии.
     fn locked(&self, t: &NodeTx, bond: u64) -> u64 {
         match &t.op {
@@ -668,7 +679,13 @@ impl Chain {
         }
         self.check_node(t, height).map_err(BlockError::Node)?;
         let locked = self.locked(t, bond);
-        let total = t.fee.checked_add(locked).ok_or(BlockError::Overflow)?;
+        let from_offer = self.offer_pays_fee(t);
+        if from_offer && let NodeOp::OfferTake { offer } | NodeOp::DealDone { offer, .. } = &t.op {
+            let mut o = self.state.offer(offer).cloned().ok_or(BlockError::Node(NodeError::UnknownOffer))?;
+            o.bond -= t.fee;
+            self.state.set_offer(*offer, Some(o));
+        }
+        let total = if from_offer { locked } else { t.fee.checked_add(locked).ok_or(BlockError::Overflow)? };
         from.balance = from.balance.checked_sub(total).ok_or(BlockError::InsufficientFunds)?;
         from.nonce += 1;
         self.state.set_account(t.from, from);
@@ -1070,6 +1087,7 @@ impl Chain {
     fn cost(&self, t: &Tx, bond: u64) -> u64 {
         match t {
             Tx::Transfer(t) => t.amount.saturating_add(t.fee),
+            Tx::Node(n) if self.offer_pays_fee(n) => self.locked(n, bond),
             Tx::Node(n) => n.fee.saturating_add(self.locked(n, bond)),
             Tx::Coinbase { .. } => 0,
         }

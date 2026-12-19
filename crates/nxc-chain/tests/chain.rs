@@ -659,8 +659,8 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     mine_to(&mut c, 126);
     assert!(c.state.offer(&id).is_none(), "оба согласны — сделка закрыта");
     let fees = 3 * c.p.min_fee * 200;
-    assert_eq!(bal(&c, &buyer), b0 + 20 * COIN - fees, "покупателю 20 NXC, снимались только комиссии");
-    assert_eq!(bal(&c, &seller), before - fee - 20 * COIN - c.p.min_fee * 200, "продавцу остаток 10 и залог");
+    assert_eq!(bal(&c, &buyer), b0 + 20 * COIN, "покупателю 20 NXC; его комиссии (принять, 2 голоса) заплатил залог (J-090)");
+    assert_eq!(bal(&c, &seller), before - fee - 20 * COIN - c.p.min_fee * 200 - fees, "продавцу остаток 10 и залог за вычетом комиссий покупателя");
 
     // Лимит 2 предложения; непринятое снимается и истекает с возвратом.
     let a = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 1, amount: COIN, text: vec![] });
@@ -678,7 +678,7 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     mine_to(&mut c, 128 + 10);
     assert_eq!(bal(&c, &seller), s1 + COIN + bond, "непринятое через 2 суток (здесь 10 блоков) — всё обратно");
 
-    // Сделка без согласия к сроку: монеты владельцу, оба залога сгорают.
+    // Сделка без согласия к сроку: монеты владельцу, его залог (за вычетом комиссии принятия) сгорает.
     let d = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 0, amount: 5 * COIN, text: vec![] });
     let d_id = d.offer_id();
     c.add_tx(d).unwrap();
@@ -689,7 +689,7 @@ fn market_offer_deal_cancel_limit_and_timeout() {
     mine_to(&mut c, 160);
     assert!(c.state.offer(&d_id).is_none());
     assert_eq!(bal(&c, &seller), s2 + 5 * COIN, "замороженные монеты — владельцу");
-    assert!(c.state.globals.burned_total >= burned + bond, "залог автора сгорел");
+    assert!(c.state.globals.burned_total >= burned + bond - c.p.min_fee * 200, "залог автора сгорел");
 }
 
 #[test]
@@ -720,4 +720,30 @@ fn market_offer_goes_in_light_block_without_miners() {
     let o = c.state.offer(&id).expect("предложение записано без майнера");
     assert_eq!((o.amount, o.bond), (30 * COIN, p.market_bond));
     assert_eq!(c.state.account(&key(1).public()).balance, 100 * COIN - 30 * COIN - p.market_bond - min - p.light_surcharge);
+}
+
+#[test]
+fn buyer_with_no_coins_takes_and_closes_deal_fee_from_bond() {
+    use nxc_chain::NodeOp;
+    use nxc_consensus::COIN;
+    let mut c = Chain::new(REGTEST.clone(), T0);
+    let (seller, buyer, rich) = (key(1), key(2), key(3));
+    mine(&mut c, rich.public(), 120);
+    c.add_tx(pay(&c, &rich, seller.public(), 100 * COIN)).unwrap();
+    mine_to(&mut c, 121);
+    let open = market_tx(&c, &seller, NodeOp::OfferOpen { kind: 0, amount: 30 * COIN, text: vec![] });
+    let id = open.offer_id();
+    c.add_tx(open).unwrap();
+    mine_to(&mut c, 122);
+    assert_eq!(c.state.account(&buyer.public()).balance, 0, "у покупателя ни одной монеты");
+    let take = market_tx(&c, &buyer, NodeOp::OfferTake { offer: id });
+    let fee = take.fee;
+    c.add_tx(take).unwrap();
+    mine_to(&mut c, 123);
+    assert_eq!(c.state.offer(&id).unwrap().bond, c.p.market_bond - fee, "комиссию принятия заплатил залог");
+    c.add_tx(market_tx(&c, &buyer, NodeOp::DealDone { offer: id, pay: 30 * COIN })).unwrap();
+    c.add_tx(market_tx(&c, &seller, NodeOp::DealDone { offer: id, pay: 30 * COIN })).unwrap();
+    mine_to(&mut c, 124);
+    assert!(c.state.offer(&id).is_none());
+    assert_eq!(c.state.account(&buyer.public()).balance, 30 * COIN, "покупатель получил все 30, ничего не потратив");
 }

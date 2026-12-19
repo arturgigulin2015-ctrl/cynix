@@ -513,7 +513,9 @@ impl App {
         let t = resign(w, fee);
         // Понятная причина вместо `InsufficientFunds`: сколько нужно и сколько есть.
         let locked = if let nxc_chain::Tx::Node(x) = &t && let NodeOp::OfferOpen { amount, .. } = &x.op { amount + self.p.market_bond } else { 0 };
-        if a.balance < fee + locked {
+        // Принять и голосовать покупатель может и с пустым кошельком: комиссию платит залог (J-090).
+        let buyer_free = matches!(&t, nxc_chain::Tx::Node(x) if matches!(x.op, NodeOp::OfferTake { .. } | NodeOp::DealDone { .. }));
+        if !buyer_free && a.balance < fee + locked {
             return Err(Reply::err(
                 "not_enough_funds",
                 &format!("не хватает монет: нужно {} (комиссия {}{}), на кошельке {}", format_atoms(fee + locked), format_atoms(fee), if locked > 0 { format!(" + сумма и залог {}", format_atoms(locked)) } else { String::new() }, format_atoms(a.balance)),
