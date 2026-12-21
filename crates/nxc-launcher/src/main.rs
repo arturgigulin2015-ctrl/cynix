@@ -12,7 +12,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use nxc_launcher::{App, Resp, field, items};
+use nxc_launcher::{App, Core, Resp, expand, field, items};
 
 /// Ввод закончился (Ctrl+D) — выходим аккуратно.
 struct Quit;
@@ -64,20 +64,21 @@ impl Ui {
 }
 
 struct Launcher {
-    net: String,
-    dir: PathBuf,
-    bin: PathBuf,
-    node_addr: String,
-    node: App,
-    miner: App,
+    core: Core,
     wallet: Option<App>,
     address: String,
 }
 
-fn expand(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))) {
-        (Some(rest), Ok(home)) => Path::new(&home).join(rest),
-        _ => PathBuf::from(p),
+/// Поля ядра (`net`, `dir`, `node`, `miner`…) читаются прямо как поля лаунчера.
+impl std::ops::Deref for Launcher {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+impl std::ops::DerefMut for Launcher {
+    fn deref_mut(&mut self) -> &mut Core {
+        &mut self.core
     }
 }
 
@@ -90,27 +91,6 @@ fn say(r: &Resp, ok: &str) {
 }
 
 impl Launcher {
-    fn conf(&self) -> PathBuf {
-        self.dir.join("launcher.conf")
-    }
-
-    fn last_wallet(&self) -> PathBuf {
-        std::fs::read_to_string(self.conf())
-            .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("wallet=").map(PathBuf::from)))
-            .unwrap_or_else(|| self.dir.join("wallet.nxcw"))
-    }
-
-    fn remember(&self, path: &Path) {
-        let _ = std::fs::write(self.conf(), format!("wallet={}\n", path.display()));
-    }
-
-    fn open_wallet(&mut self, path: &Path) -> Result<App, String> {
-        let args = vec!["--net".into(), self.net.clone(), "--file".into(), path.display().to_string(), "--node".into(), self.node_addr.clone(), "--list".into(), self.dir.join("wallets.txt").display().to_string()];
-        App::start(&self.bin.join(format!("nxc-wallet{}", std::env::consts::EXE_SUFFIX)), &args, &self.dir.join("wallet.log"))
-    }
-
-    /// Открыть окно выбора (zenity). `None` — окна нет (нет графики или программы) или отменили.
     fn dialog(args: &[&str]) -> Option<PathBuf> {
         let out = std::process::Command::new("zenity").args(args).stderr(std::process::Stdio::null()).output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -709,6 +689,9 @@ impl Launcher {
         let mining = if m.get("running") == "true" { format!("{} хеш/с, блоков {}", m.get("hashrate"), m.get("blocks_found")) } else { "выключен".into() };
         let sync = if n.get("syncing") == "true" { " (догоняет сеть)" } else { "" };
         let maturing = if b.get("maturing") != "0" && b.ok() { format!(" (+{} созревает)", b.get("maturing_nxc")) } else { String::new() };
+        if b.ok() && b.get("just_matured") != "0" && !b.get("just_matured").is_empty() {
+            println!("  💰 Созрело {} NXC — награды за блоки теперь можно тратить.", b.get("just_matured_nxc"));
+        }
         // Высота сети — в меню «Узел»; здесь то, что важно человеку: сколько заблокировано на рынке.
         format!(
             "Баланс: {} NXC{maturing} | Заблокировано: {} NXC | Пиров: {}{sync} | Узлов сети: {} | Майнинг: {mining}",
@@ -870,7 +853,8 @@ impl Launcher {
                 "1" => {
                     let max = self.miner.call("stats").get("max_threads");
                     let t = ui.ask(&format!("Сколько ядер занять [Enter — все{}]: ", if max.is_empty() { String::new() } else { format!(", {max}") }))?;
-                    let r = self.miner.call(&format!("start {} {t}", self.address));
+                    let cmd = format!("start {} {t}", self.address);
+                    let r = self.miner.call(&cmd);
                     let maturity = if self.net == "regtest" { nxc_consensus::params::REGTEST.coinbase_maturity } else { nxc_consensus::params::TESTNET.coinbase_maturity };
                     say(&r, &format!("Майнинг включён: {} потоков. Можно выйти в меню — майнинг продолжится.", r.get("threads")));
                     if r.ok() {
@@ -935,11 +919,11 @@ impl Launcher {
 
     fn shutdown(self) {
         println!("Закрываю: майнер, кошелёк, узел…");
-        self.miner.close("quit");
+        self.core.miner.close("quit");
         if let Some(w) = self.wallet {
             w.close("quit");
         }
-        self.node.close("stop");
+        self.core.node.close("stop");
         println!("Готово.");
     }
 }
@@ -981,45 +965,8 @@ fn main() {
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let bin = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     choose_mode(&bin, get("--mode"), &args);
-    let net = get("--net").unwrap_or_else(|| "testnet".into());
-    if !matches!(net.as_str(), "regtest" | "testnet") {
-        fail("сеть: regtest или testnet");
-    }
-    let (host, base) = if net == "regtest" { ("127.0.0.1", 19_400u16) } else { ("0.0.0.0", 9_333) };
-    // Второе окно в тестовой сети (J-085): порт занят первым — берём следующий порт и свою
-    // папку (`testnet-2`, …): своя цепь, свой кошелёк, свой список кошельков.
-    let copy = if get("--dir").is_none() && get("--listen").is_none() && net == "testnet" {
-        (0..9u16).find(|k| std::net::TcpListener::bind((host, base + k)).is_ok()).unwrap_or(0)
-    } else {
-        0
-    };
-    if copy > 0 {
-        println!("Cynix уже открыт — это окно № {}: отдельная папка и порт {}.", copy + 1, base + copy);
-    }
-    let dir = get("--dir").map_or_else(
-        || expand(&if copy == 0 { format!("~/.cynix/{net}") } else { format!("~/.cynix/{net}-{}", copy + 1) }),
-        |d| expand(&d),
-    );
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&format!("папка {}: {e}", dir.display())));
-    let listen = get("--listen").unwrap_or_else(|| format!("{host}:{}", base + copy));
-    let port = listen.rsplit_once(':').map_or("19400", |(_, p)| p);
-    let node_addr = format!("127.0.0.1:{port}");
-
-    let mut node_args = vec!["--net".into(), net.clone(), "--listen".into(), listen.clone(), "--data".into(), dir.join("chain").display().to_string()];
-    if net == "regtest" {
-        node_args.extend(["--pow".into(), "--dev-clock".into()]);
-    }
-    for (i, a) in args.iter().enumerate() {
-        if a == "--peer"
-            && let Some(p) = args.get(i + 1)
-        {
-            node_args.extend(["--peer".into(), p.clone()]);
-        }
-    }
-    println!("Cynix: запускаю узел (сеть {net}, папка {})…", dir.display());
-    let node = App::start(&bin.join(format!("nxc-node{}", std::env::consts::EXE_SUFFIX)), &node_args, &dir.join("node.log")).unwrap_or_else(|e| fail(&e));
-    let miner = App::start(&bin.join(format!("nxc-miner{}", std::env::consts::EXE_SUFFIX)), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log")).unwrap_or_else(|e| fail(&e));
-    let mut l = Launcher { net, dir, bin, node_addr, node, miner, wallet: None, address: String::new() };
+    let core = Core::start(&args, bin, &mut |m| println!("{m}")).unwrap_or_else(|e| fail(&e));
+    let mut l = Launcher { core, wallet: None, address: String::new() };
     let mut ui = Ui { lines: std::io::stdin().lock().lines() };
     // Вход → главное меню → «выйти из кошелька» возвращает ко входу.
     while let Ok(true) = l.login(&mut ui) {

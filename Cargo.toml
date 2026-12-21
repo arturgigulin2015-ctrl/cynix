@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/nxc-consensus", "crates/nxc-crypto", "crates/nxc-state", "crates/nxc-chain", "crates/nxc-p2p",
-    "crates/nxc-pow", "crates/nxc-miner", "crates/nxc-wallet", "crates/nxc-node", "crates/nxc-launcher", "crates/nxc-sim"]
+    "crates/nxc-pow", "crates/nxc-miner", "crates/nxc-wallet", "crates/nxc-node", "crates/nxc-launcher", "crates/nxc-sim",
+    "crates/cynix-app"]
 
 [workspace.package]
 version = "0.2.7-testnet"

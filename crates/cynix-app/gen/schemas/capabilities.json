@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Окну — перетаскивание и «свернуть» мини-окна (J-101, J-103, J-104); свои команды окна разрешены и без этого.","local":true,"windows":["main","mini"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-minimize"]}}

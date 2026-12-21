@@ -190,6 +190,9 @@ pub struct Params {
     /// комиссией не займёт все места (J-068).
     pub light_max_per_sender: u64,
     pub light_window_secs: u64,
+    /// «Забрать созревающее» (J-097): бесплатный пустой перевод себе в лёгком блоке у счёта с
+    /// созревающими наградами. Выключено решением пользователя (J-098); код оставлен.
+    pub light_claim: bool,
     /// Почтовый ящик синхронизации устройств на узле (J-079): сообщение живёт столько секунд,
     /// не длиннее `devsync_item_bytes`, в ящике не больше `devsync_box_items`, ящиков не больше `devsync_boxes`.
     /// Узел хранит только зашифрованные байты и не знает, чьи они.
@@ -322,6 +325,7 @@ pub const MAINNET: Params = Params {
     light_escalation_percent: 0,
     light_max_per_sender: 0,
     light_window_secs: 0,
+    light_claim: false,
     market_bond: 10 * COIN,
     market_bond_max: 300 * COIN,
     market_text_bytes: 500,

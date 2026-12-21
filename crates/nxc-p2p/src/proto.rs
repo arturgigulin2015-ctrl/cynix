@@ -10,6 +10,8 @@ use nxc_crypto::Hash;
 pub const PROTOCOL: u32 = 5;
 /// Хешей в локаторе не больше: 10 подряд + удвоение шага покрывают любую цепь.
 pub const MAX_LOCATOR: usize = 64;
+/// Записей истории счёта в одном ответе не больше (J-093): кошелёк листает страницами.
+pub const MAX_HISTORY: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -48,6 +50,11 @@ pub enum Msg {
     /// Рынок (SPEC 4.5): все предложения и сделки; ответ — `Offers`, в каждом номер (32 байта) и байты предложения.
     GetOffers,
     Offers(Vec<Vec<u8>>),
+    /// Кошелёк: история счёта `key` (J-093) — транзакции в блоках ниже `before` (0 — от вершины,
+    /// тогда ещё и ждущие в мемпуле), не больше `limit` (и не больше `MAX_HISTORY`).
+    GetHistory { key: Hash, before: u64, limit: u16 },
+    /// Ответ: записи от новых к старым, каждая — высота (0 — ждёт блока) u64 | метка блока u64 | байты транзакции.
+    History(Vec<Vec<u8>>),
 }
 
 fn hashes(b: &[u8]) -> Vec<Hash> {
@@ -102,6 +109,15 @@ impl Msg {
                     b.extend_from_slice(x);
                 }
                 (17, b)
+            }
+            Self::GetHistory { key, before, limit } => (18, [&key[..], &before.to_le_bytes(), &limit.to_le_bytes()].concat()),
+            Self::History(items) => {
+                let mut b = Vec::new();
+                for x in items {
+                    b.extend_from_slice(&(x.len() as u32).to_le_bytes());
+                    b.extend_from_slice(x);
+                }
+                (19, b)
             }
             Self::SyncBox { you, items } => {
                 let mut b = Vec::new();
@@ -166,6 +182,17 @@ impl Msg {
                     i += 2 + n;
                 }
                 Self::Offers(items)
+            }
+            18 if b.len() == 42 => Self::GetHistory { key: b[..32].try_into().expect("32 байта"), before: u64_at(&b, 32)?, limit: u16::from_le_bytes([b[40], b[41]]) },
+            19 => {
+                let mut items = Vec::new();
+                let mut i = 0;
+                while i < b.len() {
+                    let n = u32_at(&b, i)? as usize;
+                    items.push(b.get(i + 4..i + 4 + n).ok_or_else(|| bad("короткое сообщение"))?.to_vec());
+                    i += 4 + n;
+                }
+                Self::History(items)
             }
             _ => return Err(bad("неизвестное сообщение")),
         })
@@ -257,6 +284,8 @@ mod tests {
             Msg::SyncGet { mailbox: [9; 32] },
             Msg::GetOffers,
             Msg::Offers(vec![vec![1, 2], vec![]]),
+            Msg::GetHistory { key: [5; 32], before: 77, limit: 200 },
+            Msg::History(vec![vec![1; 20], vec![]]),
             Msg::SyncBox { you: "1.2.3.4:5".into(), items: vec![vec![1], vec![]] },
         ];
         let mut buf = Vec::new();

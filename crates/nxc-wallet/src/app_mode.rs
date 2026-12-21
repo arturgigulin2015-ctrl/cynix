@@ -16,6 +16,7 @@ pub const COMMANDS: &[&str] = &[
     "lock",
     "address",
     "balance",
+    "history [ниже высоты] [сколько] — свои переводы и награды, от новых к старым (J-093)",
     "fee <адрес> <сумма>",
     "send <адрес> <сумма> [комиссия]",
     "send_fast <адрес> <сумма> — перевод без ожидания майнеров: через 5 с кошелёк сам находит лёгкий блок (testnet, SPEC 3.7)",
@@ -30,6 +31,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_start <номер устройства> [секунд] — согласиться и синхронизироваться (нужно согласие на обоих)",
     "sync_items — что пришло с другого устройства",
     "sync_import <номер> <пароль> — добавить пришедший кошелёк (пароль от него)",
+    "mature_now — забрать созревающие награды сейчас (J-097; сейчас выключено — J-098)",
     "market — предложения и сделки рынка (SPEC 4.5)",
     "offer_open sell|buy <сумма> [текст] — открыть предложение: сумма и залог замораживаются",
     "offer_cancel <номер> — снять своё непринятое предложение",
@@ -57,6 +59,8 @@ struct App {
     chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
     /// Фоновая отметка «я в сети» для своих предложений (J-091); `true` — остановить.
     presence: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Сколько созревало при прошлом `balance` — чтобы сказать «созрело N» (J-097).
+    last_maturing: Option<u64>,
 }
 
 fn now_secs() -> u64 {
@@ -227,7 +231,56 @@ impl App {
                 let a = n.account(&key, 0).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
                 // Заблокировано на рынке: свои предложения и сделки — сумма и залог (J-088).
                 let locked: u64 = n.offers().unwrap_or_default().iter().filter(|(_, o)| o.owner == key && o.expires > 0).map(|(_, o)| o.amount + o.bond).sum();
-                amount(amount(amount(Reply::ok(), "balance", a.balance), "maturing", a.maturing), "locked", locked).num("unlock_height", a.unlock).num("nonce", a.nonce).num("height", a.height)
+                // «Созрело с прошлого раза»: созревающих стало меньше — разница стала доступна (J-097).
+                // Если за это время пришли новые награды, число будет чуть меньше настоящего.
+                let just = self.last_maturing.map_or(0, |prev| prev.saturating_sub(a.maturing));
+                self.last_maturing = Some(a.maturing);
+                amount(amount(amount(amount(Reply::ok(), "balance", a.balance), "maturing", a.maturing), "locked", locked), "just_matured", just).num("unlock_height", a.unlock).num("nonce", a.nonce).num("height", a.height)
+            }
+            "history" => {
+                let key = self.wallet()?.public;
+                let before = r.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let limit = r.arg(1).and_then(|v| v.parse().ok()).unwrap_or(50);
+                let mut n = self.node()?;
+                let height = n.account(&key, 0).map_err(|e| Reply::err("node_offline", &e.to_string()))?.height;
+                let list = n.history(&self.p, &key, before, limit).map_err(|_| Reply::err("node_old", "узел не умеет отдавать историю — его нужно обновить"))?;
+                let maturity = self.p.coinbase_maturity;
+                let rows = list
+                    .iter()
+                    // «Забрать созревающее» — пустые переводы себе без комиссии; в истории не нужны (J-097).
+                    .filter(|(_, _, t)| !matches!(t, nxc_chain::Tx::Transfer(x) if x.from == x.to && x.amount == 0 && x.fee == 0))
+                    .map(|(h, ts, t)| {
+                        let entry = nxc_wallet::history_entry(&key, t);
+                        // Награда блока h доступна после блока h + созревание − 1 (её зачисляют в конце того блока).
+                        let maturing = entry.kind == "reward" && h + maturity > height + 1;
+                        // Созревшая награда стоит там, где деньги стали доступны (блок h + созревание − 1),
+                        // а не где блок найден: так рядом видно, откуда баланс вырос (J-097).
+                        let at = if entry.kind == "reward" && !maturing { h + maturity - 1 } else { *h };
+                        nxc_wallet::HistoryRow { height: at, from_height: at, time: *ts, tx: t.id(), entry, maturing, count: 1 }
+                    })
+                    .collect::<Vec<_>>();
+                let mut rows = rows;
+                // Ждущие (высота 0) — сверху, дальше от новых к старым.
+                rows.sort_by_key(|r| std::cmp::Reverse(if r.height == 0 { u64::MAX } else { r.height }));
+                // Награды подряд — одной строкой (J-094); `count` — сколько блоков в ней.
+                let items: Vec<String> = nxc_wallet::group_rewards(rows)
+                    .iter()
+                    .map(|r| {
+                        let e = &r.entry;
+                        let mut x = amount(amount(Reply::ok().str("kind", e.kind), "amount", e.amount), "fee", e.fee).num("height", r.height).num("time", r.time).str("tx", &hex(&r.tx)).bool("pending", r.height == 0).num("count", r.count).num("from_height", r.from_height);
+                        if let Some(p) = e.peer {
+                            x = x.str("peer", &nxc_crypto::wallet_keys::address(&p).to_uppercase());
+                        }
+                        if e.kind == "reward" {
+                            // `matured` — награда созрела на этой высоте: тут баланс и вырос (J-099).
+                            x = x.bool("maturing", r.maturing).bool("matured", !r.maturing);
+                        }
+                        x.object()
+                    })
+                    .collect();
+                // `next` — откуда листать дальше (0 — больше нет).
+                let next = if list.len() < usize::from(limit) { 0 } else { list.last().map_or(0, |x| x.0) };
+                Reply::ok().num("height", height).num("next", next).raw("items", format!("[{}]", items.join(",")))
             }
             "fee" | "send" | "send_fast" => {
                 let fast = r.cmd == "send_fast";
@@ -289,6 +342,7 @@ impl App {
             "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
             "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
             "chat_send" | "chat_read" => self.chat(r)?,
+            "mature_now" => self.mature_now()?,
             other => return Err(Reply::err("unknown_cmd", &format!("нет команды {other}; список — help"))),
         })
     }
@@ -483,6 +537,45 @@ impl App {
         });
     }
 
+    /// Награды созревают с высотой сети, а не со временем. Без майнеров высота стоит — кошелёк
+    /// сам двигает её лёгкими блоками: в каждом — перевод самому себе на 0 без комиссии (так
+    /// можно только тому, у кого есть созревающие награды; пустой лёгкий блок сеть не принимает —
+    /// защита от спама). Наград за лёгкие блоки нет, платить ничего не нужно.
+    /// Созревает и у всех остальных — высота у сети общая (J-097).
+    fn mature_now(&self) -> Result<Reply, Reply> {
+        if !self.p.light_blocks || !self.p.light_claim {
+            return Err(Reply::err("disabled", "функция выключена в этой сети"));
+        }
+        let w = self.wallet()?;
+        let me = w.public;
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let start = self.node()?.account(&me, 0).map_err(off)?;
+        if start.maturing == 0 {
+            return Err(Reply::err("nothing_maturing", "созревающих наград нет"));
+        }
+        let (mut blocks, mut fees) = (0u64, 0u64);
+        // Не больше, чем нужно наградам созреть (+ запас): майнеры могут найти блоки параллельно.
+        for _ in 0..self.p.coinbase_maturity + 5 {
+            let mut n = self.node()?;
+            let a = n.account(&me, 1).map_err(off)?;
+            if a.maturing == 0 {
+                break;
+            }
+            let t = w.transfer(&self.p, me, 0, 0, a.nonce);
+            match n.send(t.clone()).map_err(off)? {
+                Ok(()) => {}
+                Err(why) => return Err(Reply::err("rejected", &format!("узел не принял: {why}"))),
+            }
+            let (p, nonce) = (self.p.clone(), a.nonce);
+            let (_, _, paid) = self.deliver(t.into(), &|w, f| w.transfer(&p, me, 0, f, nonce).into(), &|_| 0)?;
+            blocks += 1;
+            fees += paid;
+        }
+        let end = self.node()?.account(&me, 0).map_err(off)?;
+        let got = end.balance.saturating_add(fees).saturating_sub(start.balance);
+        Ok(amount(amount(amount(Reply::ok().num("blocks", blocks), "matured", got), "fees", fees), "maturing", end.maturing))
+    }
+
     fn market(&mut self, r: &Request) -> Result<Reply, Reply> {
         use nxc_crypto::wallet_keys::address;
         let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
@@ -662,7 +755,7 @@ impl App {
 
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None };
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

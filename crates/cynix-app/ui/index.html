@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix</title>
+<link rel="stylesheet" href="style.css"></head>
+<body class="dark">
+<div id="root">
+ <aside class="side">
+  <div class="who" id="who"></div>
+  <nav id="nav"></nav>
+ </aside>
+ <main class="main"><div class="page" id="page"></div><footer class="bar" id="bar"></footer></main>
+</div>
+<div id="lock" class="veil"></div>
+<div id="minipanel"></div>
+<div id="pop"></div><div id="modal"></div><div id="toast"></div>
+<!-- QR: qrcode-generator (MIT) рисует, jsQR (Apache-2.0) читает — J-093 -->
+<script src="vendor/qrcode.js"></script><script src="vendor/jsQR.js"></script>
+<script type="module" src="app.js"></script>
+</body></html>

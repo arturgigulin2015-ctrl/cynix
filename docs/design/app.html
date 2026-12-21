@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — набросок всех экранов</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css">
+<style>
+/* Кликабельный набросок всех экранов окна (docs/DESIGN.md). Вход — login.html, отправка — send.html.
+   Окно ничего не считает: все числа приходят ответами команд --app (docs/APP.md); здесь они для показа. */
+body{font-family:system-ui,sans-serif;margin:24px;background:#888}
+.cx{--bg:#1e2124;--side:#26292d;--card:#2e3236;--tx:#f1f1f1;--mu:#9aa0a6;--ac:#f28c28;--line:#3a3f44;--acbg:#4a3420;--ok:#3fb950;--bad:#f85149}
+.cx.light{--bg:#f6f8fb;--side:#fff;--card:#fff;--tx:#14202e;--mu:#5d6b7a;--ac:#1f6fd1;--line:#dde4ec;--acbg:#e3eefb;--ok:#1a7f37;--bad:#cf222e}
+.cx{position:relative;max-width:820px;height:560px;background:var(--bg);color:var(--tx);border-radius:12px;display:grid;grid-template-columns:190px minmax(0,1fr);overflow:hidden;font-size:13px;border:1px solid var(--line)}
+.side{background:var(--side);padding:12px 10px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.it{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--mu);cursor:pointer}.it:hover{color:var(--tx)}.on{background:var(--acbg);color:var(--ac)!important}
+.sub{padding-left:32px}
+.main{display:flex;flex-direction:column;min-height:0}
+.page{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px;animation:fade .25s}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.h{font-size:16px;font-weight:500;display:flex;align-items:center;gap:6px}
+.mu{color:var(--mu)}.sm{font-size:12px}.ac{color:var(--ac)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.btn{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:500;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.gh{background:none;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;font-size:13px}
+.inp{width:100%;box-sizing:border-box;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;outline:none}.inp:focus{border-color:var(--ac)}
+.row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.kpi .v{font-size:20px;font-weight:500;margin-top:2px}
+.av{border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;flex:none}
+.tag{font-size:11px;padding:2px 7px;border-radius:10px;background:var(--acbg);color:var(--ac)}
+.tabs{display:flex;gap:4px}.tabs span{padding:6px 12px;border-radius:8px;cursor:pointer;color:var(--mu)}.tabs .on{background:var(--acbg)}
+.bar{display:flex;gap:14px;color:var(--mu);font-size:11px;border-top:1px solid var(--line);padding:8px 16px;align-items:center}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:4px}
+/* переключатель */
+.sw{width:54px;height:30px;border-radius:15px;background:var(--line);position:relative;cursor:pointer;transition:.3s}.sw::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.3s}
+.sw.go{background:var(--ac)}.sw.go::after{left:27px}
+input[type=range]{width:100%;accent-color:var(--ac)}
+/* шаги сделки */
+.steps{display:flex;margin:10px 0}.st{flex:1;text-align:center;font-size:11px;color:var(--mu);position:relative}
+.st .d{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);margin:0 auto 5px;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:11px;position:relative;z-index:1}
+.st:not(:first-child)::before{content:'';position:absolute;top:11px;right:50%;width:100%;height:2px;background:var(--line)}
+.st.done .d{background:var(--ac);border-color:var(--ac);color:#fff}.st.done::before{background:var(--ac)!important}.st.done{color:var(--tx)}
+.st.now .d{border-color:var(--ac);color:var(--ac)}.st.now{color:var(--tx);font-weight:500}
+.msg{max-width:70%;padding:7px 10px;border-radius:10px;margin:3px 0}.me{background:var(--ac);color:#fff;align-self:flex-end}.peer{background:var(--bg);border:1px solid var(--line)}
+.sys{align-self:center;font-size:11px;color:var(--mu)}
+/* выпадающий список кошельков */
+.pop{position:absolute;top:58px;left:8px;width:260px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 12px 40px #0007;z-index:5;animation:fade .2s}
+.wr{display:flex;gap:10px;align-items:center;padding:7px;border-radius:8px;cursor:pointer}.wr:hover{background:var(--acbg)}
+.toast{position:absolute;right:16px;bottom:44px;background:var(--card);border:1px solid var(--ac);border-radius:10px;padding:10px 14px;box-shadow:0 8px 30px #0006;animation:fade .3s;z-index:6}
+.qr{width:150px;height:150px;background:#fff;padding:8px;border-radius:8px;display:grid;grid-template-columns:repeat(21,1fr)}
+.qr i{background:#111}
+.hash i{display:inline-block;width:4px;margin-right:2px;background:var(--ac);border-radius:2px;vertical-align:bottom;transition:height .5s}
+</style></head><body>
+<p><button onclick="cx.classList.toggle('light')">Переключить тему</button> <span style="color:#222">Нажимайте левое меню, имя кошелька слева сверху и кнопки внутри экранов.</span></p>
+<div class="cx" id="cx">
+ <div class="side">
+  <div class="wr" onclick="togglePop()" style="border-bottom:1px solid var(--line);border-radius:8px 8px 0 0;padding-bottom:12px;margin-bottom:6px">
+   <div class="av" style="width:34px;height:34px;background:var(--ac)">К</div>
+   <div><div style="font-weight:500">Кран</div><div class="mu" style="font-size:11px">M1DPQ2…S65U</div></div>
+   <i class="ti ti-chevron-down mu" style="margin-left:auto"></i>
+  </div>
+  <div class="it" data-p="wallet"><i class="ti ti-wallet"></i>Кошелёк</div>
+  <div class="it sub" data-p="receive">Получить</div>
+  <div class="it sub" data-p="history">История</div>
+  <div class="it" onclick="earn=!earn;menu()"><i class="ti ti-pick"></i>Заработок<i class="ti ti-chevron-down" style="margin-left:auto" id="ech"></i></div>
+  <div class="it sub earn" data-p="mining">Майнинг</div>
+  <div class="it sub earn" data-p="node">Узел</div>
+  <div class="it" data-p="market"><i class="ti ti-building-store"></i>Рынок<span class="tag" style="margin-left:auto">1</span></div>
+  <div style="flex:1"></div>
+  <div class="it" data-p="info"><i class="ti ti-info-circle"></i>Информация</div>
+  <div class="it" data-p="settings"><i class="ti ti-settings"></i>Настройки</div>
+ </div>
+ <div class="main">
+  <div class="page" id="page"></div>
+  <div class="bar">
+   <span style="background:var(--ac);color:#fff;padding:1px 6px;border-radius:4px;font-weight:600">TESTNET</span>
+   <span><span class="dot" style="background:var(--ok)"></span>сеть догнана</span><span>высота <b id="hgt">1 284</b></span><span>пиров 1</span><span>держателей сети 3</span>
+   <span id="mbar">майнинг выкл</span>
+  </div>
+ </div>
+ <div id="pop"></div><div id="toast"></div>
+</div>
+<script>
+let cur='wallet',earn=true,mining=false,threads=4,regd=false,dealStep=2,mTab='all';
+const P={};
+P.wallet=()=>`
+ <div class="card"><div class="mu">Баланс</div>
+  <div style="font-size:28px;font-weight:500;margin:2px 0">1 342.50 <span class="ac">NXC</span></div>
+  <div class="mu sm">+0.60 созревает (через 87 блоков) · заблокировано на рынке 31.00</div>
+  <div style="display:flex;gap:8px;margin-top:12px"><a class="btn" href="send.html" style="text-decoration:none"><i class="ti ti-arrow-up-right"></i>Отправить</a><button class="gh" onclick="go('receive')"><i class="ti ti-arrow-down-left"></i>Получить</button></div></div>
+ <div class="card"><div style="display:flex;justify-content:space-between"><b>Последние</b><span class="ac sm" style="cursor:pointer" onclick="go('history')">вся история →</span></div>${hist(3)}</div>`;
+P.receive=()=>`
+ <div class="card" style="display:flex;gap:20px;align-items:center">
+  <div class="qr">${qr()}</div>
+  <div style="flex:1;min-width:0"><div class="h"><i class="ti ti-arrow-down-left ac"></i>Получить</div>
+   <div class="mu sm" style="margin:6px 0">Ваш адрес — дайте его тому, кто отправляет. Его можно показывать всем.</div>
+   <div style="font-family:monospace;font-size:15px;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px">M1DPQ2<span class="mu">7XKQH4ZP9W2NRT8</span>S65U</div>
+   <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" onclick="toast('Адрес скопирован')"><i class="ti ti-copy"></i>Копировать</button><button class="gh"><i class="ti ti-share"></i>Поделиться</button></div></div></div>
+ <div class="card mu sm"><i class="ti ti-bell"></i> Когда монеты придут, окно покажет уведомление.</div>`;
+const H=[['in','Получено от «Личный»','M1GD65…K2QA','+3.00','сегодня 14:02','',''],['fast','Быстрый перевод «Личный»','доставлен за 9 с','−10.00','сегодня 13:40','комиссия 0.0125',''],['mine','Награда за блок № 1 271','','+0.60','сегодня 12:15','','созревает'],['out','Перевод M18XZE…3MNC','','−250.00','вчера 19:30','комиссия 0.0100',''],['market','Сделка № 4 закрыта','продажа','−31.00','вчера 11:02','',''],['in','Получено от M1KK02…7TQZ','','+1 000.00','17.12','','']];
+const IC={in:['ti-arrow-down-left','var(--ok)'],out:['ti-arrow-up-right','var(--tx)'],fast:['ti-bolt','var(--ac)'],mine:['ti-pick','var(--mu)'],market:['ti-building-store','var(--ac)']};
+function hist(n){return H.slice(0,n).map(h=>`<div class="row"><div style="display:flex;gap:10px;align-items:center"><i class="ti ${IC[h[0]][0]}" style="color:${IC[h[0]][1]};font-size:18px"></i><div><div>${h[1]}</div><div class="mu sm">${h[4]}${h[2]?' · '+h[2]:''}${h[5]?' · '+h[5]:''}</div></div></div><div style="text-align:right"><div class="${h[3][0]=='+'?(h[6]?'mu':'ok'):''}">${h[3]}</div>${h[6]?`<div class="sm ac">${h[6]}</div>`:''}</div></div>`).join('')}
+P.history=()=>`
+ <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><div class="h"><i class="ti ti-list ac"></i>История</div>
+  <div class="tabs"><span class="on">Все</span><span>Приход</span><span>Расход</span><span>Награды</span></div></div>${hist(9)}</div>
+ <div class="mu sm">Нужна новая команда кошелька <code>history</code> (запрос к узлу) — пока её нет.</div>`;
+P.mining=()=>{const s=mining;return`
+ <div class="card" style="display:flex;align-items:center;gap:16px">
+  <div class="sw ${s?'go':''}" onclick="mining=!mining;render();toast(mining?'Майнинг включён':'Майнинг выключен')"></div>
+  <div style="flex:1"><div class="h">${s?'Майнинг идёт':'Майнинг выключен'}</div><div class="mu sm">${s?'Алгоритм RandomX · награда приходит на «Кран»':'Включите — компьютер начнёт искать блоки и получать награду'}</div></div></div>
+ <div class="card"><div style="display:flex;justify-content:space-between"><span>Сколько ядер процессора</span><b class="ac">${threads} из 8</b></div>
+  <input type="range" min="1" max="8" value="${threads}" oninput="threads=this.value;render()">
+  <div class="mu sm">Больше ядер — быстрее, но компьютер греется и медленнее работает в других программах.</div></div>
+ <div class="grid">
+  <div class="card kpi"><div class="mu sm">Скорость</div><div class="v">${s?(threads*412).toLocaleString('ru')+' H/s':'—'}</div><div class="hash" style="height:22px;margin-top:4px">${s?Array.from({length:16},()=>`<i style="height:${6+Math.random()*16|0}px"></i>`).join(''):''}</div></div>
+  <div class="card kpi"><div class="mu sm">Найдено блоков</div><div class="v">${s?3:0}</div></div>
+  <div class="card kpi"><div class="mu sm">Созревает</div><div class="v">0.60 <span class="ac sm">NXC</span></div><div class="mu sm">через 87 блоков</div></div>
+  <div class="card kpi"><div class="mu sm">Работает</div><div class="v">${s?'12 мин':'—'}</div></div></div>`};
+P.node=()=>`
+ <div class="grid">
+  <div class="card kpi"><div class="mu sm">Состояние</div><div class="v ok">догнал сеть</div><div class="mu sm">высота 1 284</div></div>
+  <div class="card kpi"><div class="mu sm">Пиры</div><div class="v">1</div><div class="mu sm">92.5.151.79:9333</div></div>
+  <div class="card kpi"><div class="mu sm">Держатели сети</div><div class="v">3</div><div class="mu sm">выплату получат 2</div></div>
+  <div class="card kpi"><div class="mu sm">Ждут в очереди</div><div class="v">0</div><div class="mu sm">переводов</div></div></div>
+ <div class="card"><div class="h"><i class="ti ti-shield-check ac"></i>Держатель сети</div>
+  ${regd?`<div style="margin:8px 0" class="ok"><i class="ti ti-circle-check"></i> Ваш узел зарегистрирован · залог 1 000.00 NXC · пропусков 0</div>
+   <div class="mu sm">Выплаты приходят каждую эпоху, пока узел хранит цепь и отвечает на проверки.</div>
+   <button class="gh" style="margin-top:10px" onclick="regd=false;render();toast('Узел снят. Залог вернётся через ~7 суток')"><i class="ti ti-logout"></i>Снять узел</button>`
+  :`<div class="mu" style="margin:8px 0">Узел, который хранит цепь и всегда включён, может получать долю награды каждого блока. Для этого кладётся залог — он не тратится и вернётся, если снять узел (через ~7 суток).</div>
+   <div class="row"><span>Залог</span><b>1 000.00 NXC</b></div><div class="row"><span>Останется на балансе</span><b>342.50 NXC</b></div>
+   <button class="btn" style="margin-top:10px" onclick="regd=true;render();toast('Узел зарегистрирован')"><i class="ti ti-shield-plus"></i>Зарегистрировать узел</button>`}</div>`;
+const O=[['sell','120.00','Продам 120 NXC за 12 USDT (TRC-20). Быстро.','M1GD65…K2QA','1 д 20 ч'],['buy','50.00','Куплю 50 NXC, оплата переводом на карту.','M18XZE…3MNC','6 ч'],['sell','1 000.00','Крупная сделка, только с чатом заранее.','M1KK02…7TQZ','1 д 2 ч']];
+P.market=()=>`
+ <div style="display:flex;justify-content:space-between;align-items:center"><div class="tabs">
+  <span class="${mTab=='all'?'on':''}" onclick="mTab='all';render()">Предложения</span><span class="${mTab=='mine'?'on':''}" onclick="mTab='mine';render()">Мои сделки <span class="tag">1</span></span></div>
+  <button class="btn" onclick="mTab='new';render()"><i class="ti ti-plus"></i>Новое предложение</button></div>
+ ${mTab=='all'?`<div class="card">${O.map((o,i)=>`<div class="row"><div style="display:flex;gap:10px;align-items:center;min-width:0">
+   <span class="tag" style="${o[0]=='buy'?'background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ok)':''}">${o[0]=='sell'?'продаёт':'покупает'}</span>
+   <div style="min-width:0"><div><b>${o[1]} NXC</b> <span class="mu">· ${o[3]} <span class="dot" style="background:var(--ok)"></span>в сети</span></div><div class="mu sm">${o[2]}</div></div></div>
+   <div style="text-align:right;flex:none"><div class="mu sm"><i class="ti ti-clock"></i> ${o[4]}</div><button class="gh" style="margin-top:4px" onclick="buy(${i})">${o[0]=='sell'?'Купить':'Продать'}</button></div></div>`).join('')}</div>
+  <div class="mu sm">Видны только предложения тех, кто сейчас в сети. Предложение живёт 2 суток, сделка — 7.</div>`
+ :mTab=='new'?`<div class="card"><div class="h">Новое предложение</div>
+  <div class="tabs" style="margin:10px 0"><span class="on">Продаю</span><span>Покупаю</span></div>
+  <div class="mu sm">Сколько NXC</div><input class="inp" value="100.00"><div style="height:8px"></div>
+  <div class="mu sm">Условия (до 500 байт): цена, способ оплаты</div><textarea class="inp" rows="3">Продам 100 NXC за 10 USDT</textarea>
+  <div class="row"><span>Залог (вернётся)</span><b>100.00 NXC</b></div><div class="row"><span>Комиссия</span><b>0.0125 NXC</b></div>
+  <div class="mu sm">Запишется в сеть примерно за 30 секунд. Одновременно — не больше 2 предложений.</div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px"><button class="gh" onclick="mTab='all';render()">Отмена</button><button class="btn" onclick="mTab='all';render();toast('Предложение записывается… ~30 с')">Открыть</button></div></div>`
+ :deal()}`;
+const DS=['Купить','Продавец подтвердил','Вы оплатили','Продавец получил'];
+function deal(){const d=dealStep;return`<div class="card">
+ <div style="display:flex;justify-content:space-between"><div class="h">Сделка № 7 · покупка 120.00 NXC</div><span class="mu sm"><i class="ti ti-clock"></i> осталось 6 д 21 ч</span></div>
+ <div class="steps">${DS.map((s,i)=>`<div class="st ${i<d?'done':i==d?'now':''}"><div class="d">${i<d?'✓':i+1}</div>${s}</div>`).join('')}</div>
+ ${d==2?`<div style="background:var(--bg);border-radius:8px;padding:10px"><b>Условия продавца:</b> Продам 120 NXC за 12 USDT (TRC-20).<br><span class="mu sm">Выполните их, потом нажмите «Я сделал». Монеты продавца уже заблокированы в сети.</span></div>
+  <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" onclick="dealStep=3;render();toast('Продавцу отправлено: «Сделал»')"><i class="ti ti-check"></i>Я сделал</button><button class="gh">Отменить</button></div>`
+ :d==3?`<div class="mu"><i class="ti ti-hourglass ac"></i> Ждём, когда продавец подтвердит, что получил оплату… <span class="ac sm" style="cursor:pointer" onclick="dealStep=4;render();toast('Сделка закрыта: +120.00 NXC')">(показать конец)</span></div>`
+ :`<div class="ok"><i class="ti ti-circle-check"></i> Сделка закрыта — 120.00 NXC на вашем балансе.</div>`}
+ </div>
+ <div class="card" style="display:flex;flex-direction:column"><b style="margin-bottom:6px">Чат сделки <span class="mu sm">· продавец в сети · в шифре</span></b>
+  <div class="msg sys">Продавец подтвердил сделку</div>
+  <div class="msg peer">Привет! Кошелёк TRC-20: TQ7x…9Lp</div>
+  <div class="msg me">Отправляю 12 USDT</div>
+  <div style="display:flex;gap:6px;margin-top:8px"><input class="inp" placeholder="Сообщение…"><button class="btn"><i class="ti ti-send"></i></button></div></div>`}
+P.info=()=>`
+ <div class="card"><div class="h"><i class="ti ti-info-circle ac"></i>Cynix 0.2.7-testnet</div>
+  <div class="row"><span>Сеть</span><b>testnet — монеты учебные, ничего не стоят</b></div>
+  <div class="row"><span>Высота цепи</span><b>1 284</b></div><div class="row"><span>Награда за блок</span><b>0.60 NXC</b></div>
+  <div class="row"><span>Выпущено</span><b>770.40 NXC</b></div><div class="row"><span>Узел</span><b>92.5.151.79:9333</b></div>
+  <div class="row"><span>Программы</span><b class="ok">узел · кошелёк · майнер работают</b></div></div>
+ <div class="card"><b>Журналы</b><div class="mu sm">Если что-то не работает — откройте папку журналов и пришлите node.log / wallet.log.</div><button class="gh" style="margin-top:8px"><i class="ti ti-folder"></i>Открыть папку</button></div>`;
+P.settings=()=>`
+ <div class="card"><b>Внешний вид</b><div class="row"><span>Тема</span><div class="tabs"><span class="${cx.classList.contains('light')?'':'on'}" onclick="cx.classList.remove('light');render()">Тёмная</span><span class="${cx.classList.contains('light')?'on':''}" onclick="cx.classList.add('light');render()">Светлая</span></div></div></div>
+ <div class="card"><b>Сеть</b><div class="row"><span>Сеть</span><b>testnet</b></div><div class="row"><span>Узел для подключения</span><span class="mu">92.5.151.79:9333 · <span class="ac">изменить</span></span></div><div class="row"><span>Через Tor</span><div class="sw"></div></div></div>
+ <div class="card"><b>Кошелёк</b>
+  <div class="row"><span>Показать 12 слов</span><button class="gh"><i class="ti ti-lock"></i>По паролю</button></div>
+  <div class="row"><span>Синхронизация устройств</span><button class="gh"><i class="ti ti-devices"></i>Найти устройства</button></div>
+  <div class="row"><span>Выйти из кошелька</span><a class="gh" href="login.html" style="text-decoration:none;color:var(--tx)"><i class="ti ti-logout"></i>Выйти</a></div></div>
+ <div class="card"><b>Папки</b><div class="row"><span>Данные</span><span class="mu">~/.cynix/testnet</span></div></div>`;
+function qr(){let s='';for(let i=0;i<441;i++){const x=i%21,y=i/21|0,f=(a,b)=>x>=a&&x<a+7&&y>=b&&y<b+7,fr=f(0,0)||f(14,0)||f(0,14);let on;if(fr){const lx=x%14%7,ly=y%14%7;on=lx==0||lx==6||ly==0||ly==6||(lx>1&&lx<5&&ly>1&&ly<5)}else on=((x*7+y*13+x*y)%5)<2;s+=on?'<i></i>':'<span></span>'}return s}
+function buy(i){mTab='mine';dealStep=2;cur='market';render();toast('Продавец подтвердил — выполните условия')}
+function menu(){document.querySelectorAll('.it').forEach(e=>e.classList.toggle('on',e.dataset.p==cur));document.querySelectorAll('.earn').forEach(e=>e.style.display=earn?'':'none');ech.className='ti ti-chevron-'+(earn?'down':'right');mbar.innerHTML=mining?`<span class="ac"><i class="ti ti-pick"></i> майнинг ${(threads*412).toLocaleString('ru')} H/s</span>`:'майнинг выкл'}
+function render(){page.innerHTML=P[cur]();menu()}
+function go(p){cur=p;page.style.animation='none';page.offsetHeight;page.style.animation='';render()}
+document.querySelectorAll('.it[data-p]').forEach(e=>e.onclick=()=>go(e.dataset.p));
+function toast(t){toastEl.innerHTML=`<div class="toast"><i class="ti ti-bell ac"></i> ${t}</div>`;clearTimeout(toast.t);toast.t=setTimeout(()=>toastEl.innerHTML='',2600)}
+const toastEl=document.getElementById('toast');
+function togglePop(){pop.innerHTML=pop.innerHTML?'':`<div class="pop">
+ ${[['К','Кран','M1DPQ2…S65U','var(--ac)',1],['Л','Личный','M1GD65…K2QA','#8957e5'],['М','Майнинг','M18XZE…3MNC','#2ea043']].map(w=>`<div class="wr"><div class="av" style="width:30px;height:30px;background:${w[3]}">${w[0]}</div><div><div>${w[1]}</div><div class="mu" style="font-size:11px">${w[2]}</div></div>${w[4]?'<i class="ti ti-check ac" style="margin-left:auto"></i>':''}</div>`).join('')}
+ <div style="display:flex;gap:6px;border-top:1px solid var(--line);padding-top:8px;margin-top:4px"><a class="gh" href="login.html" style="flex:1;justify-content:center;text-decoration:none;color:var(--tx)"><i class="ti ti-plus"></i>Добавить</a><button class="gh" style="flex:1;justify-content:center"><i class="ti ti-pencil"></i>Изменить</button></div></div>`}
+setInterval(()=>{if(cur=='mining'&&mining)render()},2000);
+render();
+</script></body></html>

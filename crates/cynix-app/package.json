@@ -1,0 +1,13 @@
+{
+  "name": "cynix-app-ui",
+  "private": true,
+  "scripts": {
+    "build": "tsc && cp node_modules/qrcode-generator/qrcode.js node_modules/jsqr/dist/jsQR.js ui/vendor/",
+    "watch": "tsc -w"
+  },
+  "devDependencies": {
+    "jsqr": "^1.4.0",
+    "qrcode-generator": "^1.5.2",
+    "typescript": "^5.6.0"
+  }
+}

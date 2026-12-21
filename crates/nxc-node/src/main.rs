@@ -635,7 +635,18 @@ impl Node {
                     let (block, seed, _) = self.template(miner, want);
                     peer.send(&Msg::Template { seed, block: block.encode() });
                 }
-                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) => {}
+                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) | Msg::History(_) => {}
+                // История счёта для кошелька (J-093): узел только находит транзакции, разбирает их кошелёк.
+                Msg::GetHistory { key, before, limit } => {
+                    let items = {
+                        let c = self.chain.lock().expect("цепь");
+                        c.history(&key, before, usize::from(limit).min(nxc_p2p::proto::MAX_HISTORY))
+                            .into_iter()
+                            .map(|(h, ts, t)| [&h.to_le_bytes()[..], &ts.to_le_bytes(), &t.encode()].concat())
+                            .collect()
+                    };
+                    peer.send(&Msg::History(items));
+                }
                 Msg::GetOffers => {
                     // Предложения из блоков и ещё ждущие блока (в мемпуле): у ждущих срок 0 — так
                     // кошелёк показывает «ждёт блока», а принять их пока нельзя.

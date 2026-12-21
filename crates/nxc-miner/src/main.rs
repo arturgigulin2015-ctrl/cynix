@@ -324,6 +324,7 @@ fn app(p: nxc_consensus::Params, node_addr: String, socks: Option<String>) {
                     .str("algo", if st.algo.load(Ordering::Relaxed) == 0 { "RandomX" } else { "KawPoW" })
                     .num("threads", st.threads.load(Ordering::Relaxed))
                     .num("seconds", t0.elapsed().as_secs())
+                    .num("max_threads", all)
                     .str("error", &err.lock().expect("ошибка")),
                 None => Reply::ok().bool("running", false).num("max_threads", all),
             },

@@ -209,6 +209,23 @@ impl NodeClient {
         Msg::Block(b.encode()).write(&mut self.writer)
     }
 
+    /// История счёта (J-093): `(высота, метка блока, транзакция)` от новых к старым; высота 0 — ждёт блока.
+    /// `before` — листать ниже этой высоты (0 — с вершины и мемпула).
+    pub fn history(&mut self, p: &Params, key: &PublicKey, before: u64, limit: u16) -> std::io::Result<Vec<(u64, u64, Tx)>> {
+        let items = self.ask(&Msg::GetHistory { key: *key, before, limit }, |m| match m {
+            Msg::History(v) => Some(v),
+            _ => None,
+        })?;
+        Ok(items
+            .iter()
+            .filter_map(|b| {
+                let h = u64::from_le_bytes(b.get(..8)?.try_into().ok()?);
+                let ts = u64::from_le_bytes(b.get(8..16)?.try_into().ok()?);
+                Some((h, ts, Tx::decode(b.get(16..)?, p.max_memo_bytes as usize).ok()?))
+            })
+            .collect())
+    }
+
     /// Отправить перевод. `Ok(Err(причина))` — узел отказал (мало денег, низкая комиссия…).
     pub fn send(&mut self, t: impl Into<Tx>) -> std::io::Result<Result<(), String>> {
         self.ask(&Msg::Tx(t.into().encode()), |m| match m {
@@ -216,6 +233,75 @@ impl NodeClient {
             _ => None,
         })
     }
+}
+
+/// Запись истории для человека (J-093): что это, сколько, комиссия, с кем.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// `in`, `out`, `self`, `reward`, `node_register`, `node_exit`, `node_proof`,
+    /// `offer_open`, `offer_cancel`, `offer_take`, `deal_done`.
+    pub kind: &'static str,
+    pub amount: u64,
+    pub fee: u64,
+    pub peer: Option<PublicKey>,
+}
+
+/// Разобрать транзакцию с точки зрения счёта `me`.
+pub fn history_entry(me: &PublicKey, t: &Tx) -> HistoryEntry {
+    let e = |kind, amount, fee, peer| HistoryEntry { kind, amount, fee, peer };
+    match t {
+        Tx::Coinbase { amount, .. } => e("reward", *amount, 0, None),
+        Tx::Transfer(x) if &x.from == me && &x.to == me => e("self", x.amount, x.fee, None),
+        Tx::Transfer(x) if &x.from == me => e("out", x.amount, x.fee, Some(x.to)),
+        Tx::Transfer(x) => e("in", x.amount, 0, Some(x.from)),
+        Tx::Node(n) => match &n.op {
+            NodeOp::Register { .. } => e("node_register", 0, n.fee, None),
+            NodeOp::Exit { .. } => e("node_exit", 0, n.fee, None),
+            NodeOp::Proof { .. } => e("node_proof", 0, n.fee, None),
+            NodeOp::OfferOpen { amount, .. } => e("offer_open", *amount, n.fee, None),
+            NodeOp::OfferCancel { .. } => e("offer_cancel", 0, n.fee, None),
+            NodeOp::OfferTake { .. } => e("offer_take", 0, n.fee, None),
+            NodeOp::DealDone { pay, .. } => e("deal_done", *pay, n.fee, None),
+        },
+    }
+}
+
+/// Строка истории для показа: запись и где она в цепи. `count` > 1 — несколько наград
+/// подряд, свёрнутых в одну (J-094): `amount` — их сумма, высоты от `from_height` до `height`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub height: u64,
+    pub from_height: u64,
+    pub time: u64,
+    pub tx: nxc_crypto::Hash,
+    pub entry: HistoryEntry,
+    pub maturing: bool,
+    pub count: u64,
+}
+
+/// Свернуть подряд идущие награды за блоки в строки — у майнера сотни наград иначе закрывают
+/// все переводы. В одной серии наград (без переводов между ними) созревающие и созревшие
+/// сворачиваются каждые в свою строку: у майнера они идут вперемешку — на каждом блоке одна
+/// награда начинает созревать, а другая созревает (J-099). Переводы порядок не меняют.
+pub fn group_rewards(rows: Vec<HistoryRow>) -> Vec<HistoryRow> {
+    let mut out: Vec<HistoryRow> = Vec::with_capacity(rows.len());
+    let mut run = 0; // начало текущей серии наград в `out`
+    for r in rows {
+        if r.entry.kind != "reward" {
+            out.push(r);
+            run = out.len();
+            continue;
+        }
+        if let Some(g) = out[run..].iter_mut().find(|g| g.maturing == r.maturing) {
+            g.entry.amount += r.entry.amount;
+            g.count += r.count;
+            g.from_height = g.from_height.min(r.from_height);
+            g.height = g.height.max(r.height);
+            continue;
+        }
+        out.push(r);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -245,6 +331,34 @@ mod tests {
         assert_eq!(c.state.account(&w.public).balance, 10_000 * nxc_consensus::amount::COIN);
         assert_eq!(c.state.globals.circulating, 10_000 * nxc_consensus::amount::COIN);
         assert!(nxc_consensus::params::MAINNET.genesis_funds.is_empty(), "в mainnet монет в genesis нет");
+    }
+
+    #[test]
+    fn history_entry_sides() {
+        let a = Wallet::from_words(&TESTNET, WORDS, "", 0, 0).unwrap();
+        let t: Tx = a.transfer(&TESTNET, [5; 32], 100, 10, 0).into();
+        assert_eq!(history_entry(&a.public, &t), HistoryEntry { kind: "out", amount: 100, fee: 10, peer: Some([5; 32]) });
+        assert_eq!(history_entry(&[5; 32], &t), HistoryEntry { kind: "in", amount: 100, fee: 0, peer: Some(a.public) });
+        let me: Tx = a.transfer(&TESTNET, a.public, 7, 10, 1).into();
+        assert_eq!(history_entry(&a.public, &me).kind, "self");
+        let cb = Tx::Coinbase { chain_id: 1, height: 3, to: a.public, amount: 60 };
+        assert_eq!(history_entry(&a.public, &cb), HistoryEntry { kind: "reward", amount: 60, fee: 0, peer: None });
+    }
+
+    #[test]
+    fn rewards_in_a_row_fold_into_one() {
+        let row = |h: u64, kind: &'static str, amount: u64, maturing: bool| HistoryRow {
+            height: h, from_height: h, time: h, tx: [0; 32], maturing, count: 1,
+            entry: HistoryEntry { kind, amount, fee: 0, peer: None },
+        };
+        let g = group_rewards(vec![row(9, "reward", 5, true), row(8, "reward", 5, true), row(7, "reward", 5, false), row(6, "in", 3, false), row(5, "reward", 5, false), row(4, "reward", 5, false)]);
+        let v: Vec<(&str, u64, u64, u64, u64)> = g.iter().map(|r| (r.entry.kind, r.entry.amount, r.count, r.height, r.from_height)).collect();
+        assert_eq!(v, vec![("reward", 10, 2, 9, 8), ("reward", 5, 1, 7, 7), ("in", 3, 1, 6, 6), ("reward", 10, 2, 5, 4)]);
+        // У майнера вперемешку: на каждом блоке одна созревает, другая созрела — две строки, а не сотня.
+        let mixed: Vec<HistoryRow> = (0..6).map(|i| row(20 - i / 2, "reward", 5, i % 2 == 0)).collect();
+        let g = group_rewards(mixed);
+        let v: Vec<(bool, u64, u64, u64)> = g.iter().map(|r| (r.maturing, r.count, r.from_height, r.height)).collect();
+        assert_eq!(v, vec![(true, 3, 18, 20), (false, 3, 18, 20)]);
     }
 
     #[test]

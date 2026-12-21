@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "ES2022", "strict": true, "outDir": "ui",
+    "lib": ["ES2022", "DOM"], "noUnusedLocals": true
+  },
+  "files": ["src/app.ts"]
+}

@@ -1,0 +1,182 @@
+/* Цвета и вид — по наброскам docs/design/*.html (DESIGN.md). */
+body{margin:0;font:13px system-ui,sans-serif;height:100vh;overflow:hidden;user-select:none}
+body.dark{--g1:#f7a142;--g2:#c25e12;--g3:#7a3608;--bg:#1e2124;--side:#26292d;--card:#2e3236;--tx:#f1f1f1;--mu:#9aa0a6;--ac:#f28c28;--line:#3a3f44;--acbg:#4a3420;--ok:#3fb950;--bad:#f85149}
+body.light{--g1:#4f9cff;--g2:#1f6fd1;--g3:#123f8c;--bg:#f6f8fb;--side:#fff;--card:#fff;--tx:#14202e;--mu:#5d6b7a;--ac:#1f6fd1;--line:#dde4ec;--acbg:#e3eefb;--ok:#1a7f37;--bad:#cf222e}
+body{background:var(--bg);color:var(--tx)}
+#root{display:grid;grid-template-columns:200px minmax(0,1fr);height:100vh;transition:filter .6s}
+body.locked #root{filter:blur(8px) saturate(.8);pointer-events:none}
+.side{background:var(--side);padding:22px 12px 12px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
+nav{display:flex;flex-direction:column;gap:3px;flex:1;margin-top:14px}
+.it{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--mu);cursor:pointer}.it:hover{color:var(--tx)}
+.it.on{background:var(--acbg);color:var(--ac)}.it.sub{padding-left:32px}.it.soon{opacity:.5}
+.grow{flex:1}
+.main{display:flex;flex-direction:column;min-height:0}
+.page{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:12px;animation:fade .25s}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.h{font-size:16px;font-weight:500;display:flex;align-items:center;gap:6px}
+.mu{color:var(--mu)}.sm{font-size:12px}.ac{color:var(--ac)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.btn{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:9px 15px;font:inherit;font-weight:500;cursor:pointer;display:inline-flex;gap:6px;align-items:center;justify-content:center}
+.btn:disabled{opacity:.5;cursor:default}
+.gh{background:none;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 13px;font:inherit;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.inp{width:100%;box-sizing:border-box;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit;font-size:14px;outline:none;user-select:text}
+.inp:focus{border-color:var(--ac)}
+.lbl{color:var(--mu);font-size:12px;margin:10px 0 4px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}
+.mono{font-family:ui-monospace,monospace;word-break:break-all;user-select:text}
+.av{border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;flex:none}
+.wr{display:flex;gap:10px;align-items:center;padding:7px;border-radius:8px;cursor:pointer}.wr:hover{background:var(--acbg)}
+.who{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:6px}
+.bar{display:flex;gap:14px;color:var(--mu);font-size:11px;border-top:1px solid var(--line);padding:8px 18px;align-items:center}
+.net{background:var(--ac);color:#fff;padding:1px 6px;border-radius:4px;font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:4px}
+/* вход */
+.veil{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bg) 40%,transparent)}
+body.locked .veil{display:flex}
+.box{width:330px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:0 20px 60px #0006;animation:up .35s ease}
+@keyframes up{from{opacity:0;transform:translateY(12px)}}
+.shake{animation:sh .3s}@keyframes sh{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.words{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
+.words div{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 6px;font-size:12px;user-select:text}.words b{color:var(--mu);font-weight:400;margin-right:4px}
+.err{color:var(--bad);font-size:12px;min-height:18px;margin:4px 0}
+.lk{color:var(--mu);cursor:pointer}.lk:hover{color:var(--ac)}
+/* отправка */
+.opt{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px}
+.flow{display:flex;flex-direction:column;align-items:center;padding:10px 0}
+.ring{position:relative;width:150px;height:150px}.ring svg{transform:rotate(-90deg)}
+.num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.sand{position:absolute;inset:14px;border-radius:50%;overflow:hidden}
+.sand i{position:absolute;width:3px;height:3px;border-radius:50%;background:var(--ac);opacity:.7;animation:fall 1.6s linear infinite}
+@keyframes fall{from{transform:translateY(-10px);opacity:0}30%{opacity:.8}to{transform:translateY(130px);opacity:0}}
+.steps{display:flex;margin-top:18px;width:100%;max-width:460px}
+.st{flex:1;text-align:center;font-size:11px;color:var(--mu);position:relative}
+.st .d{width:14px;height:14px;border-radius:50%;border:2px solid var(--line);margin:0 auto 6px;background:var(--card);transition:.4s;position:relative;z-index:1}
+.st:not(:first-child)::before{content:'';position:absolute;top:8px;right:50%;width:100%;height:2px;background:var(--line);transition:.6s}
+.st.done .d{background:var(--ac);border-color:var(--ac)}.st.done:not(:first-child)::before{background:var(--ac)}.st.done{color:var(--tx)}
+.st.now .d{border-color:var(--ac);animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--ac) 25%,transparent)}}
+.check{font-size:56px;color:var(--ok);animation:pop .5s ease}@keyframes pop{0%{transform:scale(.3);opacity:0}70%{transform:scale(1.15)}}
+.pop{position:fixed;top:60px;left:10px;width:270px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 12px 40px #0007;z-index:5;animation:fade .2s}
+.toast{position:fixed;right:18px;bottom:44px;background:var(--card);border:1px solid var(--ac);border-radius:10px;padding:10px 14px;box-shadow:0 8px 30px #0006;animation:fade .3s;z-index:6}
+.tabs{display:flex;gap:4px}.tabs span{padding:6px 12px;border-radius:8px;cursor:pointer;color:var(--mu)}.tabs .on{background:var(--acbg);color:var(--ac)}
+
+/* ---- J-093: кошелёк в стиле Telegram ---- */
+.ic{flex:none;display:block}
+.it{gap:10px}
+.who .wr{padding:6px}.name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini{margin-top:12px;border-radius:14px;padding:12px 14px;color:#fff;cursor:pointer;background:linear-gradient(135deg,var(--g1),var(--g2) 60%,var(--g3));box-shadow:0 6px 18px color-mix(in srgb,var(--g2) 35%,transparent);position:relative;overflow:hidden}
+.mini::after{content:'';position:absolute;right:-30px;top:-30px;width:90px;height:90px;border-radius:50%;background:#ffffff1f}
+.mini-v{font-size:17px;font-weight:700;margin-top:2px;letter-spacing:.2px}.mini-v small{font-size:11px;opacity:.85;font-weight:500}
+.hero{border-radius:22px;padding:22px 22px 18px;color:#fff;text-align:center;background:radial-gradient(120% 140% at 0% 0%,var(--g1),var(--g2) 55%,var(--g3));box-shadow:0 14px 40px color-mix(in srgb,var(--g2) 35%,transparent);position:relative;overflow:hidden}
+.hero::before,.hero::after{content:'';position:absolute;border-radius:50%;background:#ffffff14}
+.hero::before{width:260px;height:260px;right:-90px;top:-120px}.hero::after{width:180px;height:180px;left:-70px;bottom:-110px}
+.hero>*{position:relative;z-index:1}
+.hero-top{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:500;opacity:.95}
+.tagw{font-size:10px;font-weight:700;background:#ffffff2e;padding:2px 7px;border-radius:10px;letter-spacing:.5px}
+.hlbl{margin-top:14px;opacity:.8;font-size:13px}
+.big{font-size:44px;font-weight:700;letter-spacing:-.5px;line-height:1.15;margin-top:2px}
+.frac{font-size:26px;opacity:.85}.cur{font-size:20px;font-weight:600;opacity:.9}
+.hsub{opacity:.85;font-size:12px;margin-top:2px}
+.acts{display:flex;justify-content:center;gap:34px;margin-top:18px}
+.act{background:none;border:0;color:#fff;font:inherit;font-size:12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px}
+.act>span{width:52px;height:52px;border-radius:50%;background:#ffffff2e;display:flex;align-items:center;justify-content:center;transition:.2s;backdrop-filter:blur(4px)}
+.act:hover>span{background:#ffffff45;transform:translateY(-2px)}
+.ctitle{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.link{color:var(--ac);cursor:pointer;font-size:12px;display:inline-flex;align-items:center}
+.hrow{display:flex;align-items:center;gap:12px;padding:9px 4px;border-radius:10px}.hrow:hover{background:color-mix(in srgb,var(--line) 40%,transparent)}
+.hic{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none}
+.c-ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}.c-ac{background:var(--acbg);color:var(--ac)}
+.c-tx{background:color-mix(in srgb,var(--tx) 10%,transparent);color:var(--tx)}.c-mu{background:color-mix(in srgb,var(--mu) 15%,transparent);color:var(--mu)}
+.hmid{flex:1;min-width:0}.hmid .sm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hamt{text-align:right;font-weight:600;white-space:nowrap}
+.tagm{font-size:10px;font-weight:500;color:var(--ac);margin-top:2px}
+.day{font-size:12px;font-weight:600;color:var(--mu);margin:12px 4px 2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 6px}
+.chip{padding:6px 12px;border-radius:16px;border:1px solid var(--line);cursor:pointer;color:var(--mu);font-size:12px}.chip.on{background:var(--ac);border-color:var(--ac);color:#fff}
+.recv{display:flex;flex-direction:column;align-items:center;padding:22px}
+.qrbox{position:relative;width:220px;height:220px;border-radius:18px;overflow:hidden;box-shadow:0 8px 30px #0003}
+.qrbox svg{width:100%;height:100%;display:block}
+.qrlogo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:4px;background:#fff;border-radius:50%}
+.addr{font-size:13px;text-align:center;max-width:420px;margin:16px 0 12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;line-height:1.5}
+.ways{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.way{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;transition:.2s}.way:hover{border-color:var(--ac);transform:translateY(-1px)}
+.gh.sq{padding:8px 10px}
+.mback{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:8;animation:fade .2s}
+.box.wide{width:440px}
+.cam{position:relative;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:4/3}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.frame{position:absolute;inset:18%;border:3px solid #fff;border-radius:16px;box-shadow:0 0 0 999px #0006;animation:pulse 1.4s infinite}
+.epic{width:88px;height:88px;border-radius:50%;cursor:pointer;overflow:hidden;display:block}.epic img,.epic .av{width:88px!important;height:88px!important;object-fit:cover;border-radius:50%}
+.poprow{display:flex;gap:6px;border-top:1px solid var(--line);padding-top:8px;margin-top:4px}.poprow .gh{flex:1;justify-content:center;padding:7px 6px;font-size:12px}.poprow .gh:last-child{flex:none}
+
+/* ---- J-094: вид по образцам пользователя ---- */
+.it{position:relative}
+.it.on::before{content:'';position:absolute;left:-12px;top:6px;bottom:6px;width:3px;border-radius:0 3px 3px 0;background:var(--ac)}
+.sect{display:flex;align-items:center;justify-content:space-between;padding:12px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:var(--mu);cursor:pointer}
+.sect:hover{color:var(--tx)}.chev{transition:transform .2s;transform:rotate(-90deg)}.chev.open{transform:none}
+.it.sub{padding-left:34px}
+.it.sub::after{content:'';position:absolute;left:18px;top:-4px;bottom:50%;width:10px;border-left:1px solid var(--line);border-bottom:1px solid var(--line);border-bottom-left-radius:6px}
+.frac{opacity:.6;font-weight:inherit;font-size:inherit}
+.big .frac{font-size:.6em}.mini-v .frac{font-size:.75em}
+.hamt small,.mini-v small{font-size:.75em;opacity:.8;font-weight:500}
+.acts{gap:14px}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:11px 26px;border-radius:24px;border:1px solid #ffffff40;background:#ffffff22;color:#fff;font:inherit;font-size:14px;font-weight:500;cursor:pointer;backdrop-filter:blur(6px);transition:.2s}
+.pill:hover{background:#ffffff38;transform:translateY(-1px)}
+.ftitle{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:600;margin:-14px -16px 14px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.hball{width:34px;height:34px;border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center}
+.amtbox{position:relative}.amtbox .inp{font-size:20px;font-weight:500;padding:12px 70px 12px 14px}
+.npill{position:absolute;right:10px;top:50%;transform:translateY(-50%);background:var(--ac);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:12px}
+.gh.sq{width:40px;height:40px;padding:0;justify-content:center}
+
+/* ---- J-095: прокрутка цифр (только transform — дёшево для слабых компьютеров) ---- */
+.rc{position:relative;display:inline-block;overflow:hidden;height:1.15em;line-height:1.15em;vertical-align:baseline}
+.rc .rg{visibility:hidden}
+.rl{position:absolute;left:0;top:0;display:flex;flex-direction:column;height:calc(var(--n) * 1.15em);transition:transform .9s cubic-bezier(.2,.8,.2,1);will-change:transform}
+.rl>span{height:1.15em;line-height:1.15em}
+.big .bnum,.mini-v .bnum{display:inline-block;line-height:1.15em}
+/* Слабые компьютеры: размытие под кнопками — самое дорогое в окне, без него вид почти тот же. */
+.pill,.act>span{backdrop-filter:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* J-096: карточки экрана не сжимаются — длинный список прокручивается, а не обрезает карточку с кнопками */
+.page>*{flex-shrink:0}
+
+/* ---- J-100: майнинг ---- */
+.mhero{display:flex;align-items:center;gap:22px;padding:22px}
+.power{position:relative;width:96px;height:96px;border-radius:50%;border:0;cursor:pointer;flex:none;display:flex;align-items:center;justify-content:center;color:var(--mu);background:var(--bg);box-shadow:inset 0 0 0 2px var(--line);transition:background .3s,color .3s,box-shadow .3s}
+.power:hover{color:var(--tx)}
+.power.on{color:#fff;background:radial-gradient(circle at 30% 30%,var(--g1),var(--g2) 70%);box-shadow:0 8px 26px color-mix(in srgb,var(--g2) 45%,transparent)}
+.pring{position:absolute;inset:-7px;border-radius:50%;border:2px solid transparent;border-top-color:var(--ac);border-right-color:color-mix(in srgb,var(--ac) 40%,transparent);opacity:0;transition:opacity .3s}
+.power.on .pring{opacity:1;animation:spin 1.6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.mhead .h{font-size:20px}.mhead .mu{margin-top:4px}
+input[type=range]{width:100%;accent-color:var(--ac);margin:10px 0 6px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.tile .tv{font-size:22px;font-weight:600;margin:4px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tile .tv small{font-size:.6em;opacity:.8}
+.spark{width:100%;height:34px;display:block}.spark polyline{fill:none;stroke:var(--ac);stroke-width:2;vector-effect:non-scaling-stroke}
+
+/* ---- J-101, J-103, J-104: мини-окно — отдельное окно 300×200, без рамок ---- */
+.minibtn{margin-left:auto;align-self:flex-start;font-size:12px}
+.badge{background:var(--acbg);color:var(--ac);padding:3px 10px;border-radius:10px;font-size:12px}
+#minipanel{display:none}
+/* Окно прозрачное, панель со скруглёнными углами — как у остальных окон системы (J-105).
+   Класс страницы — `miniwin`: `.mini` занят карточкой баланса в меню (оттуда были рамка и круг). */
+html:has(body.miniwin),body.miniwin{background:transparent}
+body.miniwin #root,body.miniwin #lock,body.miniwin #toast,body.miniwin #pop,body.miniwin #modal{display:none!important}
+body.miniwin #minipanel{display:flex;flex-direction:column;height:100vh;padding:12px 16px 14px;box-sizing:border-box;overflow:hidden;color:var(--tx);
+ border-radius:14px;border:1px solid color-mix(in srgb,var(--line) 80%,transparent);
+ background:radial-gradient(120% 110% at 0% 0%,color-mix(in srgb,var(--g2) 28%,transparent),transparent 60%),linear-gradient(160deg,#24272b,#17191c)}
+body.light.miniwin #minipanel{background:radial-gradient(120% 110% at 0% 0%,color-mix(in srgb,var(--g1) 22%,transparent),transparent 60%),linear-gradient(160deg,#fff,#eef2f7)}
+.mtop{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;color:var(--mu);cursor:grab;user-select:none;margin:-4px -6px 0 0;padding:2px 0}
+.mtop *{cursor:inherit}.mtop button{cursor:pointer}
+body.grabbing,body.grabbing *{cursor:grabbing!important}
+.mtop .ic{color:var(--tx)}
+.mbtns{margin-left:auto;display:flex;gap:6px}
+.mx{width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:color-mix(in srgb,var(--card) 70%,transparent);color:var(--mu);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.mx:hover{color:var(--tx);border-color:var(--mu)}
+.mrate{font-size:24px;font-weight:700;margin-top:12px;white-space:nowrap;letter-spacing:-.3px}
+.mline{font-size:13px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mpw{margin-top:auto;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px;border-radius:10px;border:0;font:inherit;font-size:14px;font-weight:600;cursor:pointer;color:#fff;
+ background:linear-gradient(180deg,var(--g1),var(--g2));box-shadow:0 6px 18px color-mix(in srgb,var(--g2) 40%,transparent)}
+.mpw.on{background:transparent;color:var(--bad);box-shadow:none;border:1px solid color-mix(in srgb,var(--bad) 55%,transparent)}
+.mpw:disabled{opacity:.6}

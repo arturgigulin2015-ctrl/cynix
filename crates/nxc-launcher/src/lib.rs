@@ -1,6 +1,7 @@
 //! Помощники лаунчера: связь с программой в режиме `--app` и чтение её ответов (docs/APP.md, J-051).
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// Значение поля `key` из ответа-строки JSON (плоский объект; в списке — первое вхождение).
@@ -142,6 +143,95 @@ impl App {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Папка `~/…` → полный путь.
+pub fn expand(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))) {
+        (Some(rest), Ok(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// Запущенное ядро: узел и майнер (кошелёк открывается отдельно — после выбора файла).
+/// Общее для лаунчера в терминале и окна `cynix-app`.
+pub struct Core {
+    pub net: String,
+    pub dir: PathBuf,
+    pub bin: PathBuf,
+    pub node_addr: String,
+    pub node: App,
+    pub miner: App,
+}
+
+impl Core {
+    /// Разобрать флаги (`--net`, `--dir`, `--listen`, `--peer`) и запустить узел и майнер.
+    /// `bin` — папка с программами. `note` — сообщение человеку (например, «это окно № 2»).
+    pub fn start(args: &[String], bin: PathBuf, note: &mut dyn FnMut(&str)) -> Result<Self, String> {
+        let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let net = get("--net").unwrap_or_else(|| "testnet".into());
+        if !matches!(net.as_str(), "regtest" | "testnet") {
+            return Err("сеть: regtest или testnet".into());
+        }
+        let (host, base) = if net == "regtest" { ("127.0.0.1", 19_400u16) } else { ("0.0.0.0", 9_333) };
+        // Второе окно в тестовой сети (J-085): порт занят первым — берём следующий порт и свою
+        // папку (`testnet-2`, …): своя цепь, свой кошелёк, свой список кошельков.
+        let copy = if get("--dir").is_none() && get("--listen").is_none() && net == "testnet" {
+            (0..9u16).find(|k| std::net::TcpListener::bind((host, base + k)).is_ok()).unwrap_or(0)
+        } else {
+            0
+        };
+        if copy > 0 {
+            note(&format!("Cynix уже открыт — это окно № {}: отдельная папка и порт {}.", copy + 1, base + copy));
+        }
+        let dir = get("--dir").map_or_else(
+            || expand(&if copy == 0 { format!("~/.cynix/{net}") } else { format!("~/.cynix/{net}-{}", copy + 1) }),
+            |d| expand(&d),
+        );
+        std::fs::create_dir_all(&dir).map_err(|e| format!("папка {}: {e}", dir.display()))?;
+        let listen = get("--listen").unwrap_or_else(|| format!("{host}:{}", base + copy));
+        let port = listen.rsplit_once(':').map_or("19400", |(_, p)| p);
+        let node_addr = format!("127.0.0.1:{port}");
+        let mut node_args = vec!["--net".into(), net.clone(), "--listen".into(), listen.clone(), "--data".into(), dir.join("chain").display().to_string()];
+        if net == "regtest" {
+            node_args.extend(["--pow".into(), "--dev-clock".into()]);
+        }
+        for (i, a) in args.iter().enumerate() {
+            if a == "--peer"
+                && let Some(p) = args.get(i + 1)
+            {
+                node_args.extend(["--peer".into(), p.clone()]);
+            }
+        }
+        note(&format!("Cynix: запускаю узел (сеть {net}, папка {})…", dir.display()));
+        let exe = |n: &str| bin.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
+        let node = App::start(&exe("nxc-node"), &node_args, &dir.join("node.log"))?;
+        let miner = App::start(&exe("nxc-miner"), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log"))?;
+        Ok(Self { net, dir, bin, node_addr, node, miner })
+    }
+
+    fn conf(&self) -> PathBuf {
+        self.dir.join("launcher.conf")
+    }
+
+    /// Путь последнего кошелька (или файл по умолчанию в папке).
+    pub fn last_wallet(&self) -> PathBuf {
+        std::fs::read_to_string(self.conf())
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("wallet=").map(PathBuf::from)))
+            .unwrap_or_else(|| self.dir.join("wallet.nxcw"))
+    }
+
+    /// Запомнить кошелёк, в который вошли.
+    pub fn remember(&self, path: &Path) {
+        let _ = std::fs::write(self.conf(), format!("wallet={}\n", path.display()));
+    }
+
+    /// Запустить программу кошелька для файла `path` (файла может ещё не быть — для create/restore).
+    pub fn open_wallet(&self, path: &Path) -> Result<App, String> {
+        let args = vec!["--net".into(), self.net.clone(), "--file".into(), path.display().to_string(), "--node".into(), self.node_addr.clone(), "--list".into(), self.dir.join("wallets.txt").display().to_string()];
+        App::start(&self.bin.join(format!("nxc-wallet{}", std::env::consts::EXE_SUFFIX)), &args, &self.dir.join("wallet.log"))
     }
 }
 

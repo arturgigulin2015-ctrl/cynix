@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — набросок входа</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css">
+<style>
+/* Набросок к docs/DESIGN.md «Вход». Окно ничего не считает: вход = команда unlock, создание = create, восстановление = restore, список = wallets (docs/APP.md). */
+body{font-family:system-ui,sans-serif;margin:24px;background:#888}
+.cx{--bg:#1e2124;--side:#26292d;--card:#2e3236;--tx:#f1f1f1;--mu:#9aa0a6;--ac:#f28c28;--line:#3a3f44;--acbg:#4a3420;--bad:#f85149;--ok:#3fb950}
+.cx.light{--bg:#f6f8fb;--side:#fff;--card:#fff;--tx:#14202e;--mu:#5d6b7a;--ac:#1f6fd1;--line:#dde4ec;--acbg:#e3eefb}
+.cx{position:relative;max-width:760px;height:460px;background:var(--bg);color:var(--tx);border-radius:12px;overflow:hidden;font-size:13px;border:1px solid var(--line)}
+.back{position:absolute;inset:0;display:grid;grid-template-columns:180px 1fr;filter:blur(7px) saturate(.8);transform:scale(1.03);pointer-events:none}
+.veil{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 45%,transparent);display:flex;align-items:center;justify-content:center}
+.box{width:320px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:0 20px 60px #0006;animation:up .35s ease}
+@keyframes up{from{opacity:0;transform:translateY(12px)}}
+.av{border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600}
+.inp{width:100%;box-sizing:border-box;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:14px;outline:none}
+.inp:focus{border-color:var(--ac)}
+.btn{width:100%;background:var(--ac);color:#fff;border:0;border-radius:8px;padding:10px;font-size:14px;font-weight:500;cursor:pointer}
+.lk{color:var(--mu);cursor:pointer;display:inline-flex;gap:4px;align-items:center}.lk:hover{color:var(--ac)}
+.row{display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;cursor:pointer}.row:hover{background:var(--acbg)}
+.words{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0}
+.words div{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 6px;font-size:12px}.words b{color:var(--mu);font-weight:400;margin-right:4px}
+.shake{animation:sh .3s}@keyframes sh{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.hide{display:none}
+</style></head><body>
+<p><button onclick="cx.classList.toggle('light')">Переключить тему</button>
+ Экраны: <button onclick="show('pw')">Пароль</button> <button onclick="show('list')">Другой кошелёк</button> <button onclick="show('new')">Создать</button> <button onclick="show('words')">12 слов</button> <button onclick="show('check')">Проверка слова</button> <button onclick="show('restore')">Восстановить</button></p>
+<div class="cx" id="cx">
+ <!-- размытая страница кошелька позади -->
+ <div class="back">
+  <div style="background:var(--side);border-right:1px solid var(--line);padding:14px"><div class="av" style="width:34px;height:34px">К</div></div>
+  <div style="padding:16px"><div style="background:var(--card);border-radius:10px;height:110px;padding:14px"><div style="font-size:26px">•••• <span style="color:var(--ac)">NXC</span></div></div>
+  <div style="background:var(--card);border-radius:10px;height:180px;margin-top:12px"></div></div>
+ </div>
+ <div class="veil">
+  <!-- 1. пароль последнего кошелька -->
+  <div class="box" id="pw">
+   <div style="display:flex;flex-direction:column;align-items:center;gap:6px;margin-bottom:16px">
+    <div class="av" style="width:64px;height:64px;font-size:26px">К</div>
+    <div style="font-size:16px;font-weight:500">Кран</div><div style="color:var(--mu);font-size:11px">M1DPQ2…S65U</div>
+   </div>
+   <input class="inp" id="pass" type="password" placeholder="Пароль" onkeydown="if(event.key==='Enter')enter()">
+   <div id="err" style="color:var(--bad);font-size:12px;height:18px;margin:4px 0"></div>
+   <button class="btn" onclick="enter()">Войти</button>
+   <div style="display:flex;justify-content:space-between;margin-top:14px"><span class="lk" onclick="show('list')"><i class="ti ti-users"></i>Другой кошелёк</span><span class="lk" onclick="show('restore')">Забыл пароль?</span></div>
+  </div>
+  <!-- 2. список кошельков -->
+  <div class="box hide" id="list">
+   <div style="font-weight:500;margin-bottom:10px">Кошельки на этом устройстве</div>
+   <div class="row" onclick="show('pw')"><div class="av" style="width:32px;height:32px">К</div><div><div>Кран</div><div style="color:var(--mu);font-size:11px">M1DPQ2…S65U</div></div><i class="ti ti-check" style="margin-left:auto;color:var(--ac)"></i></div>
+   <div class="row" onclick="show('pw')"><div class="av" style="width:32px;height:32px;background:#8957e5">Л</div><div><div>Личный</div><div style="color:var(--mu);font-size:11px">M1GD65…K2QA</div></div></div>
+   <div class="row" onclick="show('pw')"><div class="av" style="width:32px;height:32px;background:#2ea043">М</div><div><div>Майнинг</div><div style="color:var(--mu);font-size:11px">M18XZE…3MNC</div></div></div>
+   <div style="border-top:1px solid var(--line);margin:10px 0"></div>
+   <div class="row" onclick="show('new')"><i class="ti ti-plus" style="color:var(--ac)"></i>Создать новый</div>
+   <div class="row" onclick="show('restore')"><i class="ti ti-key" style="color:var(--ac)"></i>Восстановить по 12 словам</div>
+   <div class="row"><i class="ti ti-folder" style="color:var(--ac)"></i>Открыть файл…</div>
+  </div>
+  <!-- 3. создать -->
+  <div class="box hide" id="new">
+   <div style="font-weight:500;margin-bottom:12px">Новый кошелёк</div>
+   <input class="inp" placeholder="Название, например «Личный»"><div style="height:8px"></div>
+   <input class="inp" type="password" placeholder="Пароль (не меньше 8 символов)"><div style="height:8px"></div>
+   <input class="inp" type="password" placeholder="Пароль ещё раз">
+   <div style="color:var(--mu);font-size:12px;margin:10px 0"><i class="ti ti-folder"></i> Папка: ~/.cynix/testnet <span class="lk" style="color:var(--ac)">изменить</span></div>
+   <button class="btn" onclick="show('words')">Создать</button>
+   <div style="margin-top:12px"><span class="lk" onclick="show('list')"><i class="ti ti-arrow-left"></i>Назад</span></div>
+  </div>
+  <!-- 4. 12 слов -->
+  <div class="box hide" id="words" style="width:360px">
+   <div style="font-weight:500"><i class="ti ti-alert-triangle" style="color:var(--ac)"></i> Запишите 12 слов на бумаге</div>
+   <div style="color:var(--mu);font-size:12px;margin-top:4px">Это единственный способ вернуть монеты. Слова показываются <b>один раз</b>. Никому их не сообщайте.</div>
+   <div class="words" id="wl"></div>
+   <button class="btn" onclick="show('check')">Я записал</button>
+  </div>
+  <!-- 5. проверка одного слова -->
+  <div class="box hide" id="check">
+   <div style="font-weight:500;margin-bottom:6px">Проверка</div>
+   <div style="color:var(--mu);font-size:12px;margin-bottom:10px">Введите слово <b style="color:var(--ac)">№ 7</b> из записанных.</div>
+   <input class="inp" id="w7" placeholder="слово № 7" onkeydown="if(event.key==='Enter')chk()">
+   <div id="err2" style="color:var(--bad);font-size:12px;height:18px;margin:4px 0"></div>
+   <button class="btn" onclick="chk()">Проверить</button>
+   <div style="margin-top:12px"><span class="lk" onclick="show('words')"><i class="ti ti-arrow-left"></i>Показать слова ещё раз</span></div>
+  </div>
+  <!-- 6. восстановить -->
+  <div class="box hide" id="restore" style="width:360px">
+   <div style="font-weight:500;margin-bottom:8px">Восстановить по 12 словам</div>
+   <textarea class="inp" rows="3" placeholder="слова через пробел"></textarea><div style="height:8px"></div>
+   <input class="inp" type="password" placeholder="Новый пароль"><div style="height:10px"></div>
+   <button class="btn">Восстановить</button>
+   <div style="margin-top:12px"><span class="lk" onclick="show('list')"><i class="ti ti-arrow-left"></i>Назад</span></div>
+  </div>
+ </div>
+</div>
+<script>
+const W='лес вода гора кот небо ключ мост дом снег река поле свет'.split(' ');
+wl.innerHTML=W.map((w,i)=>`<div><b>${i+1}</b>${w}</div>`).join('');
+function show(id){document.querySelectorAll('.box').forEach(b=>b.classList.add('hide'));const b=document.getElementById(id);b.classList.remove('hide');b.style.animation='none';b.offsetHeight;b.style.animation=''}
+function bad(box,e,t){e.textContent=t;box.classList.add('shake');setTimeout(()=>box.classList.remove('shake'),300)}
+function enter(){ // в окне: команда unlock <пароль>; ответ ok — убрать размытие
+ if(pass.value.length<8)return bad(pw,err,'Неверный пароль');
+ document.querySelector('.back').style.transition='filter .6s';document.querySelector('.back').style.filter='none';document.querySelector('.veil').style.display='none'}
+function chk(){if(w7.value.trim()!==W[6])return bad(check,err2,'Не совпадает — проверьте запись');show('pw')}
+</script></body></html>

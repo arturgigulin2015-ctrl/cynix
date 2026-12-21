@@ -488,7 +488,18 @@ impl Chain {
 
     /// Проверить перевод по текущему состоянию и применить его. `sig_ok` — подпись уже
     /// проверена заранее (параллельно, `signatures_ok`).
+    /// «Забрать созревающее» (J-097, только лёгкие блоки): перевод самому себе на 0 без комиссии
+    /// от того, у кого есть созревающие награды. Двигает высоту сети, чтобы награды созрели
+    /// без майнеров; бесплатно, потому что у такого человека часто ещё 0 доступных монет.
+    pub fn is_claim(&self, t: &Tx) -> bool {
+        self.p.light_blocks && self.p.light_claim && matches!(t, Tx::Transfer(x) if x.from == x.to && x.amount == 0 && x.fee == 0 && self.state.maturing_for(&x.from) > 0)
+    }
+
     fn apply_transfer(&mut self, t: &Transfer, circulating: u64, sig_ok: bool) -> Result<(), BlockError> {
+        self.apply_transfer_inner(t, circulating, sig_ok, false)
+    }
+
+    fn apply_transfer_inner(&mut self, t: &Transfer, circulating: u64, sig_ok: bool, free: bool) -> Result<(), BlockError> {
         if t.chain_id != self.p.chain_id {
             return Err(BlockError::WrongChain);
         }
@@ -502,7 +513,7 @@ impl Chain {
         if t.nonce != from.nonce {
             return Err(BlockError::BadNonce { expected: from.nonce, got: t.nonce });
         }
-        let required = required_for(&self.p, t, circulating);
+        let required = if free { 0 } else { required_for(&self.p, t, circulating) };
         if t.fee < required {
             return Err(BlockError::FeeTooLow { required, got: t.fee });
         }
@@ -1035,7 +1046,7 @@ impl Chain {
         if nonce > acc.nonce + self.p.mempool_max_nonce_gap {
             return Err(TxError::NonceTooFar);
         }
-        let required = required_tx_fee(&self.p, &tx, self.state.globals.circulating);
+        let required = if self.is_claim(&tx) { 0 } else { required_tx_fee(&self.p, &tx, self.state.globals.circulating) };
         if fee < required {
             return Err(TxError::FeeTooLow { required });
         }
@@ -1059,6 +1070,42 @@ impl Chain {
             n += 1;
         }
         n
+    }
+
+    /// История счёта `who` для кошелька: транзакции, где он отправитель или получатель
+    /// (coinbase, перевод, транзакция узла), от новых к старым — `(высота, метка блока, транзакция)`.
+    /// Сначала ждущие в мемпуле (высота 0), если `before == 0`; дальше блоки ниже `before`
+    /// (0 — от вершины). Блок не режется пополам: последний блок отдаётся целиком, даже если
+    /// записей станет чуть больше `limit` — так следующая страница «ниже высоты» ничего не теряет.
+    /// Блоки старше окна хранения узла не видны.
+    pub fn history(&self, who: &PublicKey, before: u64, limit: usize) -> Vec<(u64, u64, Tx)> {
+        let mut out = Vec::new();
+        if before == 0 {
+            let mut n = self.state.account(who).nonce;
+            while let Some((_, t)) = self.mempool.by_sender_nonce(who, n) {
+                out.push((0, 0, t.clone()));
+                n += 1;
+            }
+            out.reverse();
+        }
+        let top = if before == 0 { self.height() } else { before.saturating_sub(1).min(self.height()) };
+        for h in (0..=top).rev() {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(b) = self.block_at(h) else { break };
+            for t in b.txs.iter().rev() {
+                let mine = match t {
+                    Tx::Coinbase { to, .. } => to == who,
+                    Tx::Transfer(x) => &x.from == who || &x.to == who,
+                    Tx::Node(x) => &x.from == who,
+                };
+                if mine {
+                    out.push((h, b.header.timestamp, t.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Ответ на проверку хранения для узла `node` в эпохе следующего блока — узел собирает
@@ -1205,13 +1252,14 @@ impl Chain {
         for (tx, sig_ok) in b.txs.iter().zip(sigs) {
             let Some((from, _, fee)) = tx.signer().filter(|_| light_tx(tx)) else { return Err(BlockError::LightTxs) };
             let k = count.entry(from).or_insert(0);
-            let required = required_tx_fee(&self.p, tx, circ) + self.light_surcharge(*k);
+            let claim = self.is_claim(tx);
+            let required = if claim { 0 } else { required_tx_fee(&self.p, tx, circ) + self.light_surcharge(*k) };
             *k += 1;
             if fee < required {
                 return Err(BlockError::FeeTooLow { required, got: fee });
             }
             match tx {
-                Tx::Transfer(t) => self.apply_transfer(t, circ, sig_ok)?,
+                Tx::Transfer(t) => self.apply_transfer_inner(t, circ, sig_ok, claim)?,
                 Tx::Node(n) => self.apply_node(n, circ, sig_ok, height, bond)?,
                 Tx::Coinbase { .. } => return Err(BlockError::LightTxs),
             }
@@ -1269,7 +1317,7 @@ impl Chain {
                     && (picked.len() as u64 >= self.p.light_max_txs
                         || !light_tx(t)
                         || in_block.get(&sender).copied().unwrap_or(0) >= self.p.light_max_per_sender);
-                if light_full || nonce != acc.nonce || total > acc.balance || fee < required_tx_fee(&self.p, t, circ) + surcharge || size > budget {
+                if light_full || nonce != acc.nonce || total > acc.balance || (fee < required_tx_fee(&self.p, t, circ) + surcharge && !(light && self.is_claim(t))) || size > budget {
                     break;
                 }
                 if let Tx::Node(n) = t {

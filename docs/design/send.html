@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — набросок отправки</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css">
+<style>
+/* Набросок к docs/DESIGN.md «Отправить». В окне: комиссия и остаток — ответ команды fee, отправка — send_fast, ход — status/balance раз в секунду (docs/APP.md). Окно само ничего не считает; числа здесь — для показа. */
+body{font-family:system-ui,sans-serif;margin:24px;background:#888}
+.cx{--bg:#1e2124;--side:#26292d;--card:#2e3236;--tx:#f1f1f1;--mu:#9aa0a6;--ac:#f28c28;--line:#3a3f44;--acbg:#4a3420;--ok:#3fb950;--bad:#f85149}
+.cx.light{--bg:#f6f8fb;--side:#fff;--card:#fff;--tx:#14202e;--mu:#5d6b7a;--ac:#1f6fd1;--line:#dde4ec;--acbg:#e3eefb;--ok:#1a7f37}
+.cx{max-width:760px;min-height:470px;background:var(--bg);color:var(--tx);border-radius:12px;display:grid;grid-template-columns:180px minmax(0,1fr);overflow:hidden;font-size:13px;border:1px solid var(--line)}
+.it{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--mu)}.on{background:var(--acbg);color:var(--ac)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.inp{width:100%;box-sizing:border-box;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:14px;outline:none}.inp:focus{border-color:var(--ac)}
+.btn{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:14px;font-weight:500;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.gh{background:none;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer}
+.opt{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer}.opt.sel{border-color:var(--ac);background:var(--acbg)}
+.lbl{color:var(--mu);font-size:12px;margin:10px 0 4px}
+.hide{display:none}
+/* анимация «время течёт» */
+.flow{display:flex;flex-direction:column;align-items:center;padding:10px 0}
+.ring{position:relative;width:150px;height:150px}
+.ring svg{transform:rotate(-90deg)}
+.ring .num{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.sand{position:absolute;inset:14px;border-radius:50%;overflow:hidden}
+.sand i{position:absolute;width:3px;height:3px;border-radius:50%;background:var(--ac);opacity:.7;animation:fall 1.6s linear infinite}
+@keyframes fall{from{transform:translateY(-10px);opacity:0}30%{opacity:.8}to{transform:translateY(130px);opacity:0}}
+.steps{display:flex;gap:0;margin-top:18px;width:100%;max-width:440px}
+.st{flex:1;text-align:center;font-size:11px;color:var(--mu);position:relative}
+.st .d{width:14px;height:14px;border-radius:50%;border:2px solid var(--line);margin:0 auto 6px;background:var(--card);transition:.4s;position:relative;z-index:1}
+.st:not(:first-child)::before{content:'';position:absolute;top:8px;right:50%;width:100%;height:2px;background:var(--line);transition:.6s}
+.st.done .d{background:var(--ac);border-color:var(--ac)}.st.done:not(:first-child)::before{background:var(--ac)}.st.done{color:var(--tx)}
+.st.now .d{border-color:var(--ac);animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--ac) 25%,transparent)}}
+.okc{animation:pop .5s ease}@keyframes pop{0%{transform:scale(.3);opacity:0}70%{transform:scale(1.15)}}
+</style></head><body>
+<p><button onclick="cx.classList.toggle('light')">Переключить тему</button></p>
+<div class="cx" id="cx">
+ <div style="background:var(--side);padding:12px 10px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:4px">
+  <div style="display:flex;align-items:center;gap:8px;padding:6px 6px 12px;border-bottom:1px solid var(--line);margin-bottom:6px">
+   <div style="width:34px;height:34px;border-radius:50%;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:500">К</div>
+   <div><div style="font-weight:500">Кран</div><div style="color:var(--mu);font-size:11px">M1DPQ2…S65U</div></div>
+  </div>
+  <div class="it on"><i class="ti ti-wallet"></i>Кошелёк</div>
+  <div class="it"><i class="ti ti-pick"></i>Заработок</div>
+  <div class="it"><i class="ti ti-building-store"></i>Рынок</div>
+  <div style="flex:1"></div>
+  <div class="it"><i class="ti ti-info-circle"></i>Информация</div>
+  <div class="it"><i class="ti ti-settings"></i>Настройки</div>
+ </div>
+ <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+  <!-- форма -->
+  <div class="card" id="form">
+   <div style="font-size:16px;font-weight:500;display:flex;align-items:center;gap:6px"><i class="ti ti-arrow-up-right" style="color:var(--ac)"></i>Отправить</div>
+   <div class="lbl">Кому</div>
+   <div style="display:flex;gap:6px"><input class="inp" value="M1GD65YH7QW3ZK2QA" style="font-family:monospace"><button class="gh" title="Адресная книга"><i class="ti ti-address-book"></i></button></div>
+   <div style="color:var(--ok);font-size:11px;margin-top:3px"><i class="ti ti-check"></i> адрес верный · «Личный» из адресной книги</div>
+   <div class="lbl">Сумма</div>
+   <div style="display:flex;gap:6px;align-items:center"><input class="inp" id="amt" value="10.00" style="font-size:18px"><span style="color:var(--ac);font-weight:500">NXC</span><button class="gh">Всё</button></div>
+   <div class="lbl">Как отправить</div>
+   <div style="display:flex;gap:8px">
+    <div class="opt sel" onclick="pick(this)"><div style="font-weight:500"><i class="ti ti-bolt" style="color:var(--ac)"></i> Быстро</div><div style="color:var(--mu);font-size:12px">≈ 10 секунд · комиссия 0.0125</div></div>
+    <div class="opt" onclick="pick(this)"><div style="font-weight:500"><i class="ti ti-clock"></i> Обычно</div><div style="color:var(--mu);font-size:12px">≈ 2 минуты · комиссия 0.0100</div></div>
+   </div>
+   <div style="display:flex;justify-content:space-between;margin-top:14px;padding-top:10px;border-top:1px solid var(--line);color:var(--mu)">
+    <span>Останется на балансе</span><span style="color:var(--tx)">1 332.4875 NXC</span></div>
+   <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end"><button class="gh">Отмена</button><button class="btn" onclick="go()"><i class="ti ti-send"></i>Отправить 10.00 NXC</button></div>
+  </div>
+  <!-- ход отправки -->
+  <div class="card hide" id="prog">
+   <div class="flow">
+    <div class="ring">
+     <div class="sand" id="sand"></div>
+     <svg width="150" height="150"><circle cx="75" cy="75" r="66" fill="none" stroke="var(--line)" stroke-width="8"/>
+      <circle id="arc" cx="75" cy="75" r="66" fill="none" stroke="var(--ac)" stroke-width="8" stroke-linecap="round" stroke-dasharray="415" stroke-dashoffset="415" style="transition:stroke-dashoffset 1s linear"/></svg>
+     <div class="num" id="num"><div style="font-size:34px;font-weight:600" id="sec">0</div><div style="color:var(--mu);font-size:11px">секунд</div></div>
+    </div>
+    <div style="font-size:15px;font-weight:500;margin-top:12px" id="title">Отправляется…</div>
+    <div style="color:var(--mu);font-size:12px;margin-top:2px" id="sub">10.00 NXC → Личный</div>
+    <div class="steps">
+     <div class="st" id="s0"><div class="d"></div>Подписан</div>
+     <div class="st" id="s1"><div class="d"></div>Ушёл в сеть</div>
+     <div class="st" id="s2"><div class="d"></div>Ищем блок</div>
+     <div class="st" id="s3"><div class="d"></div>В цепи</div>
+    </div>
+    <div style="margin-top:16px" class="hide" id="done"><button class="btn" onclick="reset()">Готово</button></div>
+   </div>
+  </div>
+  <div style="display:flex;gap:14px;color:var(--mu);font-size:11px;border-top:1px solid var(--line);padding-top:8px;margin-top:auto">
+   <span style="color:var(--ac);font-weight:500">TESTNET</span><span>высота 26</span><span>пиров 2</span><span>майнинг выкл</span></div>
+ </div>
+</div>
+<script>
+function pick(e){document.querySelectorAll('.opt').forEach(o=>o.classList.remove('sel'));e.classList.add('sel')}
+sand.innerHTML=Array.from({length:18},(_,i)=>`<i style="left:${8+(i*37)%110}px;animation-delay:${(i*0.23)%1.6}s"></i>`).join('');
+let t;
+function step(n){for(let i=0;i<4;i++){const s=document.getElementById('s'+i);s.className='st'+(i<n?' done':i===n?' now':'')}}
+function go(){ // в окне: send_fast; затем раз в секунду status, пока перевод не в блоке
+ form.classList.add('hide');prog.classList.remove('hide');done.classList.add('hide');
+ let s=0;const total=10;step(1);sand.style.display='';arc.style.stroke='var(--ac)';
+ num.innerHTML='<div style="font-size:34px;font-weight:600" id="sec">0</div><div style="color:var(--mu);font-size:11px">секунд</div>';
+ const sec=document.getElementById('sec');title.textContent='Отправляется…';arc.style.strokeDashoffset=415;
+ t=setInterval(()=>{s++;sec.textContent=s;arc.style.strokeDashoffset=415-415*Math.min(s,total)/total;
+  if(s===2)step(2);
+  if(s===5)sub.textContent='Кошелёк сам находит лёгкий блок…';
+  if(s>=total){clearInterval(t);finish(s)}},1000);
+}
+function finish(s){step(4);sand.style.display='none';arc.style.stroke='var(--ok)';
+ num.innerHTML='<i class="ti ti-check okc" style="font-size:56px;color:var(--ok)"></i>';
+ title.textContent='Доставлено за '+s+' с';sub.textContent='10.00 NXC получил «Личный» · комиссия 0.0125';done.classList.remove('hide')}
+function reset(){prog.classList.add('hide');form.classList.remove('hide');
+ num.innerHTML='<div style="font-size:34px;font-weight:600" id="sec">0</div><div style="color:var(--mu);font-size:11px">секунд</div>';sub.textContent='10.00 NXC → Личный'}
+</script></body></html>

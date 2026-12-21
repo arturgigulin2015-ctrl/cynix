@@ -1,0 +1,21 @@
+[package]
+name = "cynix-app"
+description = "Окно Cynix (Tauri 2): запускает узел, майнер и кошелёк в режиме --app и показывает их ответы. Само ничего не считает и не подписывает (J-049)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Окно — внешняя библиотека только здесь, не в ядрах (docs/APP.md).
+tauri = { version = "2", features = [] }
+nxc-launcher = { path = "../nxc-launcher" }
+
+[lints]
+workspace = true
+
+# Камера для чтения QR (J-093): на Linux окно — WebKitGTK, там камеру нужно разрешить явно.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3.1"

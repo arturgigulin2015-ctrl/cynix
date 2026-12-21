@@ -73,6 +73,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `unlock <пароль>` / `lock` | открыть ключ / убрать из памяти | `address` / — |
 | `address` | адрес | `address` |
 | `balance` | баланс у узла | `balance`, `nonce`, `height` |
+| `history [ниже высоты] [сколько]` | свои операции от новых к старым (J-093) | `items`: [{`kind` (in/out/self/reward/node_*/offer_*/deal_done), `amount_nxc`, `fee_nxc`, `peer`, `height` (0 — ждёт блока), `time`, `pending`, `maturing`, `tx`, `count` (наград подряд в строке, J-094), `from_height`}], `next` (откуда листать дальше, 0 — всё), `height`; ошибка `node_old` — узел старый |
 | `fee <адрес> <сумма>` | сколько будет стоить перевод — до отправки | `fee`, `balance` |
 | `send <адрес> <сумма> [комиссия]` | перевод | `tx`, `amount`, `fee` |
 | `node_register <ключ узла> [адрес выплат]` | регистрация «держателя сети», залог с этого кошелька | — |
@@ -81,6 +82,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `wallet_add [имя]` / `wallet_rename <n> <имя>` / `wallet_sync <n> on\|off` / `wallet_remove <n>` | список: добавить открытый, переименовать, синхронизация, убрать (файл остаётся) | `wallets` |
 | `sync_find [секунд]` | найти другие устройства с этим кошельком (через узел, в шифре) | `devices`: [{`id`, `name`, `wants_me`}] |
 | `sync_start <id> [секунд]` | согласие этого устройства; ждёт согласия того, соединяется напрямую, обменивается кошельками | `peer`, `sent`, `received` (новых), `renamed` |
+| `mature_now` | ВЫКЛЮЧЕНО (J-098) — отвечает `disabled`; было: забрать созревающие сейчас (J-097) | `blocks`, `matured`, `maturing` |
 | `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`, `pending`, `secs_left`, `online`}], `height`; чужие непринятые предложения продавцов не в сети не показываются (J-091) |
 | `offer_open sell\|buy <сумма> [текст]` / `offer_cancel <id>` / `offer_take <id>` / `deal_done <id> <сколько>` | открыть, снять, принять, согласие закрыть | `offer`, `fee` |
 | `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, через узлы, J-084) | `peer_online`, `messages`: [{`from`: me/peer, `text`}] |
@@ -92,7 +94,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 |---|---|---|
 | `start <адрес> [потоки]` | включить майнинг (по умолчанию все ядра) | `threads` |
 | `stop` | выключить | `blocks_found` |
-| `stats` | показатели | `running`, `hashrate` (хеш/с за 2 с), `hashes`, `blocks_found`, `height`, `algo`, `threads`, `seconds`, `error` (если узел пропал); без майнинга — `max_threads` |
+| `stats` | показатели | `running`, `hashrate` (хеш/с за 2 с), `hashes`, `blocks_found`, `height`, `algo`, `threads`, `seconds`, `error` (если узел пропал), `max_threads` (всего ядер — и без майнинга) |
 Коды ошибок: `bad_address`, `bad_threads`, `already_running`.
 
 ### nxc-node — `nxc-node … --app`
@@ -105,7 +107,6 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `stop` | ответить и выйти | — |
 
 ### Будет позже
-- `history` кошелька — список своих переводов: узлу нужен новый запрос.
 - `node_status` — выплаты по эпохам.
 
 ## Вопрос при запуске (J-082)
@@ -142,7 +143,8 @@ target/release/nxc-launcher
 ## Порядок работы (этапы)
 1. ✅ **Язык команд в программах** — режим `--app` в `nxc-wallet`, `nxc-miner`, `nxc-node`, общий модуль `nxc-p2p::app` (J-050). Проверено: тесты модуля и пункт 10 в `scripts/nodes_local.sh`.
 2. ✅ **Лаунчер без окна** — `nxc-launcher`: запуск программ, меню, остановка (J-051). Ещё нет: перезапуск упавшей программы.
-3. **Окно** — Tauri, четыре экрана поверх команд.
+3. **Окно** — `crates/cynix-app` (Tauri 2 + TypeScript), J-092. Сделано: вход, кошелёк (карточка, 10 операций), история с фильтрами, получить (QR), отправить (QR с картинки или камерой, быстрый перевод с анимацией), имя и картинка кошелька, строка состояния, тема (J-092, J-093). Майнинг — J-100. Дальше: узел, рынок, настройки.
+   Сборка: `cd crates/cynix-app && npm install && npm run build` (только после правки `src/app.ts`), потом `cargo build --release`; запуск `target/release/cynix-app --net testnet`.
 4. **Обновления** по манифесту (SPEC 10.5) и сборки для платформ (SPEC 11).
 
 ## Что нужно от пользователя перед этапом 3

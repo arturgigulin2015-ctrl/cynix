@@ -747,3 +747,68 @@ fn buyer_with_no_coins_takes_and_closes_deal_fee_from_bond() {
     assert!(c.state.offer(&id).is_none());
     assert_eq!(c.state.account(&buyer.public()).balance, 30 * COIN, "покупатель получил все 30, ничего не потратив");
 }
+
+#[test]
+fn account_history_newest_first_with_pending_and_paging() {
+    use nxc_chain::Tx;
+    let mut c = new_chain();
+    let (a, b) = (key(1), key(2));
+    mine(&mut c, a.public(), 101);
+    c.add_tx(pay(&c, &a, b.public(), 3 * nxc_consensus::COIN)).unwrap();
+    mine(&mut c, key(9).public(), 1); // перевод a→b на высоте 102
+    c.add_tx(pay(&c, &a, b.public(), nxc_consensus::COIN)).unwrap(); // ждёт в мемпуле
+
+    let h = c.history(&a.public(), 0, 5);
+    assert_eq!(h.len(), 5);
+    assert_eq!(h[0].0, 0, "сначала ждущий в мемпуле");
+    assert!(matches!(&h[1].2, Tx::Transfer(t) if t.amount == 3 * nxc_consensus::COIN));
+    assert_eq!(h[1].0, 102);
+    assert!(matches!(h[2].2, Tx::Coinbase { height: 101, .. }), "дальше награды, от новых к старым");
+    // Следующая страница — ниже последней высоты, без мемпула.
+    let next = c.history(&a.public(), h[4].0, 200);
+    assert_eq!(next.len(), 101 - 3);
+    assert!(next.iter().all(|x| x.0 < h[4].0 && x.0 > 0));
+    // Получатель видит только приход; чужой счёт — ничего.
+    let hb = c.history(&b.public(), 0, 10);
+    assert_eq!(hb.len(), 1);
+    assert!(c.history(&key(7).public(), 0, 10).is_empty());
+}
+
+#[test]
+fn claim_moves_height_for_free_only_with_maturing_rewards() {
+    let t = nxc_consensus::params::TESTNET;
+    let mut p = REGTEST.clone();
+    p.light_blocks = true;
+    p.light_claim = true; // в сетях выключено (J-098) — проверяем само правило
+    p.light_difficulty = 64;
+    p.light_gap_secs = t.light_gap_secs;
+    p.light_max_txs = t.light_max_txs;
+    p.light_surcharge = t.light_surcharge;
+    p.light_escalation_percent = t.light_escalation_percent;
+    p.light_window_secs = t.light_window_secs;
+    p.light_max_per_sender = t.light_max_per_sender;
+    let mut c = Chain::new(p.clone(), T0);
+    let (miner, nobody) = (key(1), key(2));
+    mine(&mut c, miner.public(), 2);
+    assert!(c.state.maturing_for(&miner.public()) > 0);
+    assert_eq!(c.state.account(&miner.public()).balance, 0, "доступных монет нет");
+    // Без созревающих — бесплатно нельзя.
+    assert!(c.add_tx(Transfer::signed(&nobody, p.chain_id, 0, 0, nobody.public(), 0, vec![])).is_err());
+    let claim = Transfer::signed(&miner, p.chain_id, 0, 0, miner.public(), 0, vec![]);
+    c.add_tx(claim).unwrap();
+    let ts = c.tip_header().timestamp + p.light_gap_secs;
+    let before = c.height();
+    let mut b = c.light_template(ts).expect("пустой перевод себе — в лёгком блоке");
+    while !c.light_pow_ok(&b.header) {
+        b.header.nonce += 1;
+    }
+    assert_eq!(c.submit(b, ts), Ok(Accepted::Extended));
+    assert_eq!(c.height(), before + 1, "высота выросла без майнера и без комиссии");
+    assert_eq!(c.state.account(&miner.public()).nonce, 1);
+    // Выключено (как в сетях сейчас) — бесплатный перевод себе не принимается.
+    let mut off = p.clone();
+    off.light_claim = false;
+    let mut c = Chain::new(off.clone(), T0);
+    mine(&mut c, miner.public(), 2);
+    assert!(c.add_tx(Transfer::signed(&miner, off.chain_id, 0, 0, miner.public(), 0, vec![])).is_err());
+}
