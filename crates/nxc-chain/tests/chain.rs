@@ -405,7 +405,8 @@ fn mine_to(c: &mut Chain, h: u64) {
 fn node_register_prove_get_paid_and_exit() {
     use nxc_chain::{NodeError, NodeOp};
     let mut c = node_chain();
-    let (owner, node, payout, funder) = (key(1), key(5), key(6), key(2));
+    // Ключ узла — адрес кошелька владельца (J-107).
+    let (owner, node, payout, funder) = (key(1), key(1), key(6), key(2));
     // Владелец — не майнер: его баланс меняют только залог и комиссии.
     mine(&mut c, funder.public(), 120);
     c.add_tx(pay(&c, &funder, owner.public(), 500 * nxc_consensus::COIN)).unwrap();
@@ -420,6 +421,8 @@ fn node_register_prove_get_paid_and_exit() {
         before - c.state.account(&owner.public()).balance - fee
     };
     assert!(bond_expected >= c.p.min_bond, "залог снят с баланса");
+    let foreign = node_tx(&c, &owner, NodeOp::Register { node_key: key(5).public(), payout: payout.public() });
+    assert_eq!(c.add_tx(foreign), Err(TxError::Node(NodeError::NotOwnKey)), "чужой адрес как ключ узла не принимается");
     let again = node_tx(&c, &owner, NodeOp::Register { node_key: node.public(), payout: payout.public() });
     assert_eq!(c.add_tx(again), Err(TxError::Node(NodeError::AlreadyRegistered)));
     // Ключу узла — немного монет на комиссии ответов.
@@ -447,7 +450,7 @@ fn node_register_prove_get_paid_and_exit() {
     assert!(!c.state.is_proved(&node.public()), "отметки сброшены к новой эпохе");
 
     // Снять узел может только владелец; залог вернётся через bond_unlock блоков.
-    let stranger = node_tx(&c, &node, NodeOp::Exit { node_key: node.public() });
+    let stranger = node_tx(&c, &funder, NodeOp::Exit { node_key: node.public() });
     assert_eq!(c.add_tx(stranger), Err(TxError::Node(NodeError::NotOwner)));
     c.add_tx(node_tx(&c, &owner, NodeOp::Exit { node_key: node.public() })).unwrap();
     mine_to(&mut c, 160);
@@ -462,7 +465,7 @@ fn node_register_prove_get_paid_and_exit() {
 fn silent_node_is_removed_after_three_epochs_with_bond_back() {
     use nxc_chain::NodeOp;
     let mut c = node_chain();
-    let (owner, node) = (key(1), key(5));
+    let (owner, node) = (key(1), key(1));
     mine(&mut c, owner.public(), 120);
     c.add_tx(node_tx(&c, &owner, NodeOp::Register { node_key: node.public(), payout: owner.public() })).unwrap();
     mine_to(&mut c, 121); // эпоха 6
@@ -484,15 +487,15 @@ fn node_registry_is_undone_by_reorg() {
     let owner = key(1);
     let prefix = mine(&mut a, owner.public(), 120);
     feed(&mut b, &prefix);
-    a.add_tx(node_tx(&a, &owner, NodeOp::Register { node_key: key(5).public(), payout: owner.public() })).unwrap();
+    a.add_tx(node_tx(&a, &owner, NodeOp::Register { node_key: owner.public(), payout: owner.public() })).unwrap();
     let with_node = mine(&mut a, key(9).public(), 1);
-    assert!(a.state.node(&key(5).public()).is_some());
+    assert!(a.state.node(&owner.public()).is_some());
     // Ветка b без регистрации, но длиннее — a переключается, регистрация отменяется.
     let longer = mine(&mut b, key(8).public(), 3);
     for r in feed(&mut a, &longer) {
         assert!(r.is_ok());
     }
-    assert!(a.state.node(&key(5).public()).is_none(), "регистрация отменена вместе с блоком");
+    assert!(a.state.node(&owner.public()).is_none(), "регистрация отменена вместе с блоком");
     assert_eq!(a.state.account(&owner.public()), b.state.account(&owner.public()), "залог вернулся на баланс");
     assert_eq!(a.state.root(), b.state.root());
     assert!(a.mempool.len() == 1, "регистрация вернулась в мемпул: {:?}", with_node.len());
@@ -811,4 +814,64 @@ fn claim_moves_height_for_free_only_with_maturing_rewards() {
     let mut c = Chain::new(off.clone(), T0);
     mine(&mut c, miner.public(), 2);
     assert!(c.add_tx(Transfer::signed(&miner, off.chain_id, 0, 0, miner.public(), 0, vec![])).is_err());
+}
+
+#[test]
+fn fund_pays_only_owner_and_tops_up_node_pool() {
+    use nxc_chain::NodeOp;
+    use nxc_consensus::COIN;
+    let (fund, owner, thief) = (key(7), key(8), key(9));
+    let mut p = REGTEST.clone();
+    p.fund_address = fund.public();
+    p.fund_owner = owner.public();
+    p.node_epoch = 20;
+    p.proof_window = 10;
+    p.history_keep_blocks = 1_000;
+    p.bond_reward_multiple = 1;
+    let mut c = Chain::new(p.clone(), T0);
+    mine(&mut c, key(1).public(), 120);
+    let fb = c.state.account(&fund.public()).balance;
+    assert!(fb > 0, "фонд копится сам, без ключа");
+    // Вывод с фонда: на чужой адрес — нет, на личный адрес владельца — да.
+    let to_thief = Transfer::signed(&fund, p.chain_id, 0, c.p.min_fee * 30, thief.public(), COIN, vec![]);
+    assert_eq!(c.add_tx(to_thief), Err(TxError::Node(nxc_chain::NodeError::FundOnlyToOwner)));
+    c.add_tx(Transfer::signed(&fund, p.chain_id, 0, c.p.min_fee * 30, owner.public(), COIN, vec![])).unwrap();
+    mine(&mut c, key(1).public(), 1);
+    assert_eq!(c.state.account(&owner.public()).balance, COIN);
+    // Фонд доплачивает узлам: в эпоху с ответившим узлом 1% фонда уходит в пул и выплачивается.
+    let node = key(1);
+    c.add_tx(node_tx(&c, &node, NodeOp::Register { node_key: node.public(), payout: node.public() })).unwrap();
+    mine_to(&mut c, 140);
+    c.add_tx(proof(&c, &node)).unwrap();
+    mine_to(&mut c, 157);
+    let b157 = c.state.account(&fund.public()).balance;
+    mine_to(&mut c, 158);
+    let before = c.state.account(&fund.public()).balance;
+    let inc = before - b157; // обычный приход фонда за блок
+    mine_to(&mut c, 159);
+    let after = c.state.account(&fund.public()).balance;
+    let expected = before - before / 100 + inc;
+    assert!(after.abs_diff(expected) < COIN / 10, "фонд отдал 1% в пул узлов: {after} ≈ {expected}");
+    assert_eq!(c.state.globals.node_pool, 0, "пул выплачен единственному узлу");
+}
+
+#[test]
+fn fund_address_switches_at_height_and_testnet_address_is_users() {
+    use nxc_crypto::wallet_keys::parse_address;
+    let t = &nxc_consensus::params::TESTNET;
+    assert_eq!(parse_address("M1AT773EC9JYQ9WSH27C4VL9ZQXRDZ48KRAX0YPSNNEGQ4RL9FRJ9SKDVE8V"), Some(t.fund_address), "фонд testnet — адрес пользователя (J-113)");
+    assert_eq!(parse_address("M148SPZDDHK30LA9SUUU8JTGZ7GQ2M53VYDKWLPWGNVX7TNECLGTCQRSRX6D"), Some(t.fund_owner), "вывод — на testarturwolet");
+    assert_eq!((t.fund_at(199), t.fund_at(200)), (t.fund_address_old, t.fund_address));
+    let (old, new) = (key(7), key(8));
+    let mut p = REGTEST.clone();
+    p.fund_address_old = old.public();
+    p.fund_address = new.public();
+    p.fund_switch_height = 5;
+    let mut c = Chain::new(p.clone(), T0);
+    mine(&mut c, key(1).public(), 4 + p.coinbase_maturity);
+    let o = c.state.account(&old.public()).balance;
+    assert!(o > 0, "блоки 1–4 платили на прежний адрес");
+    mine(&mut c, key(1).public(), 5);
+    assert_eq!(c.state.account(&old.public()).balance, o, "с блока 5 прежний адрес больше ничего не получает");
+    assert!(c.state.account(&new.public()).balance > 0, "новый адрес фонда получает");
 }

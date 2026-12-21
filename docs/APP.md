@@ -70,14 +70,14 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `status` | состояние | `network`, `file` (есть ли файл), `unlocked`, `address` |
 | `create <пароль>` | новые 12 слов, файл зашифрован паролем (≥ 8 символов) | `words` (показать один раз!), `address` |
 | `restore <12 слов> <пароль>` | восстановить по словам | `address` |
-| `unlock <пароль>` / `lock` | открыть ключ / убрать из памяти | `address` / — |
+| `unlock <пароль>` / `unlock2 <второй>` / `lock` | открыть ключ / убрать из памяти (два пароля: на `unlock` ответ `second_password`, затем `unlock2`, J-109) | `address` / — |
 | `address` | адрес | `address` |
 | `balance` | баланс у узла | `balance`, `nonce`, `height` |
 | `history [ниже высоты] [сколько]` | свои операции от новых к старым (J-093) | `items`: [{`kind` (in/out/self/reward/node_*/offer_*/deal_done), `amount_nxc`, `fee_nxc`, `peer`, `height` (0 — ждёт блока), `time`, `pending`, `maturing`, `tx`, `count` (наград подряд в строке, J-094), `from_height`}], `next` (откуда листать дальше, 0 — всё), `height`; ошибка `node_old` — узел старый |
 | `fee <адрес> <сумма>` | сколько будет стоить перевод — до отправки | `fee`, `balance` |
 | `send <адрес> <сумма> [комиссия]` | перевод | `tx`, `amount`, `fee` |
-| `node_register <ключ узла> [адрес выплат]` | регистрация «держателя сети», залог с этого кошелька | — |
-| `node_exit <ключ узла>` | выход, залог вернётся через ~7 суток | — |
+| `node_register [свой адрес [адрес выплат]]` | регистрация «держателя сети» на адрес этого кошелька (J-107), залог 10 наград за блок | — |
+| `node_exit` | выход узла этого кошелька, залог вернётся через ~7 суток | — |
 | `wallets` | список кошельков устройства (J-079) | `wallets`: [{`n`, `name`, `address`, `sync`, `path`, `exists`, `current`}] |
 | `wallet_add [имя]` / `wallet_rename <n> <имя>` / `wallet_sync <n> on\|off` / `wallet_remove <n>` | список: добавить открытый, переименовать, синхронизация, убрать (файл остаётся) | `wallets` |
 | `sync_find [секунд]` | найти другие устройства с этим кошельком (через узел, в шифре) | `devices`: [{`id`, `name`, `wants_me`}] |
@@ -102,8 +102,8 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 |---|---|---|
 | `status` | состояние узла | `network`, `height`, `tip`, `tip_time`, `peers`, `best_peer_height`, `syncing`, `mempool`, `nodes`, `uptime` |
 | `peers` | список пиров | `peers: [{addr, height, checked}]` |
-| `nodes` | «держатели сети» | `nodes` (всего), `paid_this_epoch` (получат выплату), `proved_this_epoch` (уже ответили), `epoch` |
-| `node_status` | свой ключ узла (`--node-key`) | `has_key`, `node_key`, `registered`, `bond`, `missed`, `proved_this_epoch`, `payout` |
+| `nodes` | «держатели сети» | `nodes` (всего), `paid_this_epoch` (получат выплату), `proved_this_epoch` (уже ответили), `epoch`, `bond`/`bond_nxc` (залог для регистрации сейчас), `epoch_blocks` (J-106) |
+| `node_status` | свой ключ узла (`--node-key`) | `has_key`, `node_key`, `registered`, `bond` (`bond_nxc`), `missed`, `proved_this_epoch`, `payout` |
 | `stop` | ответить и выйти | — |
 
 ### Будет позже
@@ -143,7 +143,7 @@ target/release/nxc-launcher
 ## Порядок работы (этапы)
 1. ✅ **Язык команд в программах** — режим `--app` в `nxc-wallet`, `nxc-miner`, `nxc-node`, общий модуль `nxc-p2p::app` (J-050). Проверено: тесты модуля и пункт 10 в `scripts/nodes_local.sh`.
 2. ✅ **Лаунчер без окна** — `nxc-launcher`: запуск программ, меню, остановка (J-051). Ещё нет: перезапуск упавшей программы.
-3. **Окно** — `crates/cynix-app` (Tauri 2 + TypeScript), J-092. Сделано: вход, кошелёк (карточка, 10 операций), история с фильтрами, получить (QR), отправить (QR с картинки или камерой, быстрый перевод с анимацией), имя и картинка кошелька, строка состояния, тема (J-092, J-093). Майнинг — J-100. Дальше: узел, рынок, настройки.
+3. **Окно** — `crates/cynix-app` (Tauri 2 + TypeScript), J-092. Сделано: вход, кошелёк (карточка, 10 операций), история с фильтрами, получить (QR), отправить (QR с картинки или камерой, быстрый перевод с анимацией), имя и картинка кошелька, строка состояния, тема (J-092, J-093). Майнинг — J-100…J-105, узел — J-106. Дальше: рынок, настройки.
    Сборка: `cd crates/cynix-app && npm install && npm run build` (только после правки `src/app.ts`), потом `cargo build --release`; запуск `target/release/cynix-app --net testnet`.
 4. **Обновления** по манифесту (SPEC 10.5) и сборки для платформ (SPEC 11).
 

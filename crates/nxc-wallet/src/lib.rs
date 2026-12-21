@@ -35,11 +35,18 @@ pub fn read_words(path: &str) -> Result<(String, bool), String> {
     if !keystore::is_encrypted(&data) {
         return Ok((String::from_utf8_lossy(&data).trim().to_string(), false));
     }
-    let password = match std::env::var("NXC_WALLET_PASSWORD") {
-        Ok(p) => p,
-        Err(_) => rpassword::prompt_password(format!("Пароль кошелька {path}: ")).map_err(|e| format!("не прочитать пароль: {e}"))?,
+    let ask = |env: &str, q: String| match std::env::var(env) {
+        Ok(p) => Ok(p),
+        Err(_) => rpassword::prompt_password(q).map_err(|e| format!("не прочитать пароль: {e}")),
     };
-    keystore::decrypt(&data, &password).map(|w| (w, true)).map_err(|_| "неверный пароль или файл испорчен".into())
+    let password = ask("NXC_WALLET_PASSWORD", format!("Пароль кошелька {path}: "))?;
+    let words = if keystore::needs_two(&data) {
+        let second = ask("NXC_WALLET_PASSWORD2", "Второй пароль: ".into())?;
+        keystore::decrypt_two(&data, &password, &second)
+    } else {
+        keystore::decrypt(&data, &password)
+    };
+    words.map(|w| (w, true)).map_err(|_| "неверный пароль или файл испорчен".into())
 }
 
 /// Найти работу лёгкого блока (BLAKE3 заголовка ≤ target лёгкой сложности) на всех ядрах.

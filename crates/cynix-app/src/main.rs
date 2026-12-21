@@ -127,9 +127,9 @@ fn wallet_remember(st: tauri::State<State>) {
 
 /// Мини-окно (J-101, J-103): отдельное маленькое окно постоянного размера — как окошко
 /// конференции в Zoom; большое окно прячется. Поверх других окон не встаёт. `false` — закрыть
-/// мини-окно и показать большое. Окна создаются в фоне: в обычной команде Tauri может зависнуть.
+/// мини-окно и показать большое. `kind` — что показывать: `mining` или `node` (J-106). Окна создаются в фоне: в обычной команде Tauri может зависнуть.
 #[tauri::command]
-async fn mini(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+async fn mini(app: tauri::AppHandle, on: bool, kind: Option<String>) -> Result<(), String> {
     let e = |x: tauri::Error| x.to_string();
     let main = app.get_webview_window("main").ok_or("нет окна")?;
     if !on {
@@ -143,7 +143,7 @@ async fn mini(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     if let Some(m) = app.get_webview_window("mini") {
         m.set_focus().map_err(e)?;
     } else {
-        tauri::WebviewWindowBuilder::new(&app, "mini", tauri::WebviewUrl::App("index.html?mini=1".into()))
+        tauri::WebviewWindowBuilder::new(&app, "mini", tauri::WebviewUrl::App(format!("index.html?mini={}", if kind.as_deref() == Some("node") { "node" } else { "mining" }).into()))
             .title("Cynix")
             .inner_size(300.0, 200.0)
             .resizable(false)

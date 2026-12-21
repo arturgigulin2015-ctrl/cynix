@@ -96,6 +96,10 @@ pub enum NodeError {
     /// Истории ещё мало — вызова в эту эпоху нет.
     NoChallenge,
     BadProof,
+    /// Узел регистрируется только на адрес кошелька, с которого залог (J-107): чужой ключ не занять.
+    NotOwnKey,
+    /// С адреса фонда — только перевод на личный адрес вывода (J-110).
+    FundOnlyToOwner,
     /// Рынок (SPEC 4.5): текст длиннее лимита, сумма 0 или неизвестный вид.
     BadOffer,
     /// У кошелька уже столько предложений и сделок, сколько можно.
@@ -509,6 +513,9 @@ impl Chain {
         if !sig_ok {
             return Err(BlockError::BadSignature);
         }
+        if self.p.is_fund(&t.from) && t.to != self.p.fund_owner {
+            return Err(BlockError::Node(NodeError::FundOnlyToOwner));
+        }
         let mut from = self.state.account(&t.from);
         if t.nonce != from.nonce {
             return Err(BlockError::BadNonce { expected: from.nonce, got: t.nonce });
@@ -534,6 +541,11 @@ impl Chain {
         node_bond(&self.p, block_reward(&self.p, epoch, g.circulating))
     }
 
+    /// Залог, который нужен для регистрации узла в следующем блоке (для показа в кошельке и окне).
+    pub fn next_bond(&self) -> u64 {
+        self.bond_at(self.height() + 1)
+    }
+
     /// Вызов проверки хранения узла в эпохе: (высота блока вызова, зерно). Нужен 1-й блок
     /// эпохи в основной цепи. `None` — блока ещё нет или истории мало.
     pub fn node_challenge(&self, epoch: u64, node_key: &PublicKey) -> Option<(u64, Hash)> {
@@ -545,8 +557,14 @@ impl Chain {
 
     /// Правила транзакции узла поверх текущего состояния (без nonce, комиссии и баланса).
     fn check_node(&self, t: &NodeTx, height: u64) -> Result<(), NodeError> {
+        if self.p.is_fund(&t.from) {
+            return Err(NodeError::FundOnlyToOwner);
+        }
         match &t.op {
             NodeOp::Register { node_key, .. } => {
+                if *node_key != t.from {
+                    return Err(NodeError::NotOwnKey);
+                }
                 if self.state.node(node_key).is_some() {
                     return Err(NodeError::AlreadyRegistered);
                 }
@@ -766,6 +784,19 @@ impl Chain {
     fn end_node_epoch(&mut self, height: u64) -> Result<(), BlockError> {
         let epoch = height / self.p.node_epoch;
         let proved = self.state.proved();
+        // Фонд сам доплачивает узлам (J-110): доля его баланса — в пул, если есть кому платить.
+        if !proved.is_empty() {
+            let fund = self.p.fund_at(height);
+            let mut fa = self.state.account(&fund);
+            let share = u64::try_from(u128::from(fa.balance) * u128::from(self.p.fund_node_share_bps) / 10_000).unwrap_or(0);
+            if share > 0 {
+                fa.balance -= share;
+                self.state.set_account(fund, fa);
+                let mut g = self.state.globals;
+                g.node_pool += share;
+                self.state.set_globals(g);
+            }
+        }
         let mut g = self.state.globals;
         let (each, rest) = node_epoch_payout(g.node_pool, proved.len() as u64);
         for k in &proved {
@@ -799,7 +830,8 @@ impl Chain {
         let height = b.header.height;
         let mut g = self.state.globals;
         let circ = g.circulating;
-        let fund_before = self.state.account(&self.p.fund_address).balance;
+        let fund = self.p.fund_at(height);
+        let fund_before = self.state.account(&fund).balance;
 
         if b.header.algo == LIGHT_ALGO {
             return self.apply_light(b, check_root);
@@ -833,13 +865,13 @@ impl Chain {
             return Err(BlockError::BadCoinbase);
         }
         if from_fund > 0 {
-            let mut fa = self.state.account(&self.p.fund_address);
+            let mut fa = self.state.account(&fund);
             fa.balance -= from_fund;
-            self.state.set_account(self.p.fund_address, fa);
+            self.state.set_account(fund, fa);
         }
         let unlock = height + self.p.coinbase_maturity;
         self.state.add_maturing(unlock, *miner, *amount);
-        self.state.add_maturing(unlock, self.p.fund_address, r.fund + f.fund);
+        self.state.add_maturing(unlock, fund, r.fund + f.fund);
 
         g.epoch_reward = epoch;
         g.circulating = (circ + r.minted()).checked_sub(f.burned).ok_or(BlockError::Overflow)?;
@@ -1038,6 +1070,9 @@ impl Chain {
         }
         if tx.as_transfer().is_some_and(|t| t.memo.len() as u64 > self.p.max_memo_bytes) {
             return Err(TxError::MemoTooLong);
+        }
+        if tx.as_transfer().is_some_and(|t| self.p.is_fund(&t.from) && t.to != self.p.fund_owner) {
+            return Err(TxError::Node(NodeError::FundOnlyToOwner));
         }
         let acc = self.state.account(&from);
         if nonce < acc.nonce {
@@ -1357,7 +1392,7 @@ impl Chain {
             picked
         } else {
             let (_, r, f) = payout(&self.p, &self.state.globals, height, fees);
-            let from_fund = ceiling_fund_payment(&self.p, circ, self.state.account(&self.p.fund_address).balance);
+            let from_fund = ceiling_fund_payment(&self.p, circ, self.state.account(&self.p.fund_at(height)).balance);
             let mut txs = vec![Tx::Coinbase { chain_id: self.p.chain_id, height, to: miner, amount: r.miner + f.miner + from_fund }];
             txs.extend(picked);
             txs

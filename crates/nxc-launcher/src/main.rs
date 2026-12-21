@@ -280,7 +280,11 @@ impl Launcher {
             if quick && pass.is_empty() {
                 break;
             }
-            let r = w.call(&format!("unlock {pass}"));
+            let mut r = w.call(&format!("unlock {pass}"));
+            if r.get("error") == "second_password" {
+                let second = ui.password("Второй пароль: ")?;
+                r = w.call(&format!("unlock2 {second}"));
+            }
             if r.ok() {
                 self.address = r.get("address");
                 println!("  ✔ Вход выполнен. Адрес: {}", self.address);
@@ -894,21 +898,18 @@ impl Launcher {
                     ui.pause()?;
                 }
                 "4" => {
-                    println!("  Ключ узла — адрес отдельного кошелька, слова которого лежат на сервере узла (nxc-node --node-key).");
-                    let key = ui.ask("Адрес ключа узла (пусто — отмена): ")?;
-                    if key.is_empty() {
-                        continue;
-                    }
+                    println!("  Узел регистрируется на адрес этого кошелька: {}", self.address);
+                    println!("  Чтобы получать выплаты, узел должен отвечать на проверки: запустите nxc-node с --node-key <файл этого кошелька>.");
                     let payout = ui.ask("Адрес выплат [Enter — этот кошелёк]: ")?;
-                    if ui.yes("Залог спишется с этого кошелька. Регистрировать?")? {
-                        say(&self.wallet().call(&format!("node_register {key} {payout}")), "Регистрация отправлена: выплаты — со следующей эпохи (~сутки).");
+                    if ui.yes("Залог (10 наград за блок) спишется с этого кошелька. Регистрировать?")? {
+                        let cmd = if payout.is_empty() { "node_register".to_string() } else { format!("node_register {} {payout}", self.address) };
+                        say(&self.wallet().call(&cmd), "Регистрация отправлена: выплаты — со следующей эпохи (~сутки).");
                     }
                     ui.pause()?;
                 }
                 "5" => {
-                    let key = ui.ask("Адрес ключа узла (пусто — отмена): ")?;
-                    if !key.is_empty() && ui.yes("Снять узел? Залог вернётся через ~7 суток.")? {
-                        say(&self.wallet().call(&format!("node_exit {key}")), "Выход отправлен.");
+                    if ui.yes("Снять узел этого кошелька? Залог вернётся через ~7 суток.")? {
+                        say(&self.wallet().call("node_exit"), "Выход отправлен.");
                     }
                     ui.pause()?;
                 }

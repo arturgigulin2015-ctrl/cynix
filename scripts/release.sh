@@ -20,6 +20,12 @@ build() {
   local d="$TMP/$4/Cynix"; mkdir -p "$d/programs"
   for b in $BINS; do cp "target/$2/release/$b$5" "$d/programs/"; done
   cp "target/$2/release/cynix$5" "$d/$3$5"; cp LICENSE "$d/LICENSE.txt"; echo "$V" > "$d/programs/version.txt"
+  # Окно (Tauri) собирается только здесь же, на Linux x64: для Windows и ARM нужна их система.
+  # Окну нужна системная библиотека WebKitGTK 4.1 (есть в Ubuntu 22.04+ с рабочим столом).
+  if [ "$4" = "Linux-x64" ]; then
+    cargo build --release -p cynix-app
+    cp target/release/cynix-app "$d/programs/"
+  fi
   mkdir -p "$OUT/$6"; rm -f "$OUT/$6/"*.zip
   (cd "$TMP/$4" && zip -qr "$OUT/$6/Cynix-$V-$4.zip" Cynix)
 }

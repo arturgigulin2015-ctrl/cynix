@@ -1,7 +1,7 @@
 //! Кошелёк в командной строке (J-043) — для тестовой сети; приложение будет вызывать то же ядро.
 //!
 //! ```text
-//! nxc-wallet new      --file W [--net testnet]           новые 12 слов и адрес
+//! nxc-wallet new      --file W [--net testnet] [--words24] [--two-passwords] [--show-passwords]  новые 12 (или 24) слов и адрес; файл под 1 или 2 паролями; пароли видны при вводе
 //! nxc-wallet restore  --file W --words "…"               восстановить по словам
 //! nxc-wallet address  --file W
 //! nxc-wallet balance  --file W --node host:port [--socks 127.0.0.1:9050]
@@ -35,14 +35,32 @@ fn fail(msg: &str) -> ! {
 
 /// Новый пароль: из `NXC_WALLET_PASSWORD` или дважды с клавиатуры, не короче 8 символов.
 fn new_password() -> String {
-    if let Ok(p) = std::env::var("NXC_WALLET_PASSWORD") {
+    new_password_as("NXC_WALLET_PASSWORD", "Придумайте пароль (не короче 8 символов): ")
+}
+
+/// `--show-passwords` (J-112): пароль виден при вводе — чтобы проверить, что набрали.
+/// Без флага ввод скрыт, как обычно.
+fn read_secret(prompt: &str) -> String {
+    if std::env::args().any(|a| a == "--show-passwords") {
+        use std::io::Write;
+        print!("{prompt}");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap_or_else(|e| fail(&e.to_string()));
+        return line.trim_end_matches(['\n', '\r']).to_string();
+    }
+    rpassword::prompt_password(prompt).unwrap_or_else(|e| fail(&e.to_string()))
+}
+
+fn new_password_as(env: &str, prompt: &str) -> String {
+    if let Ok(p) = std::env::var(env) {
         return p;
     }
-    let a = rpassword::prompt_password("Придумайте пароль (не короче 8 символов): ").unwrap_or_else(|e| fail(&e.to_string()));
+    let a = read_secret(prompt);
     if a.chars().count() < 8 {
         fail("пароль короче 8 символов");
     }
-    let b = rpassword::prompt_password("Повторите пароль: ").unwrap_or_else(|e| fail(&e.to_string()));
+    let b = read_secret("Повторите пароль: ");
     if a != b {
         fail("пароли не совпали");
     }
@@ -65,6 +83,19 @@ fn main() {
     }
     let save = |words: &str| {
         use std::io::Write;
+        // Сначала пароли, потом файл: если пароль не совпал или ввод прервали, пустой файл
+        // не остаётся (J-111 — пустой fund.nxcw мешал создать кошелёк заново).
+        // `--two-passwords` (J-109): файл откроется, только если верны оба пароля.
+        let bytes = if args.iter().any(|a| a == "--two-passwords") {
+            let first = new_password();
+            let second = new_password_as("NXC_WALLET_PASSWORD2", "Придумайте ВТОРОЙ пароль (не короче 8 символов): ");
+            if first == second {
+                fail("второй пароль должен отличаться от первого");
+            }
+            keystore::encrypt_two(words, &first, &second)
+        } else {
+            keystore::encrypt(words, &new_password())
+        };
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -72,7 +103,7 @@ fn main() {
         let mut f = o
             .open(&file)
             .unwrap_or_else(|e| fail(&format!("не создать {file} (уже есть?): {e}")));
-        f.write_all(&keystore::encrypt(words, &new_password())).unwrap_or_else(|e| fail(&e.to_string()));
+        f.write_all(&bytes).unwrap_or_else(|e| fail(&e.to_string()));
     };
     let load = || {
         let (words, encrypted) = read_words(&file).unwrap_or_else(|e| fail(&e));
@@ -85,10 +116,10 @@ fn main() {
 
     match args.first().map(String::as_str) {
         Some("new") => {
-            let words = new_mnemonic();
+            let words = if args.iter().any(|a| a == "--words24") { nxc_crypto::wallet_keys::new_mnemonic_24() } else { new_mnemonic() };
             let w = Wallet::from_words(&p, &words, "", 0, 0).expect("новые слова верны");
             save(&words);
-            println!("Ваши 12 слов — ЗАПИШИТЕ НА БУМАГЕ, без них деньги не вернуть:\n\n  {words}\n");
+            println!("Ваши {} слов — ЗАПИШИТЕ НА БУМАГЕ, без них деньги не вернуть:\n\n  {words}\n", words.split(' ').count());
             println!("Адрес: {}", w.address.to_uppercase());
         }
         Some("restore") => {

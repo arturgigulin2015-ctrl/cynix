@@ -775,7 +775,10 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
                 proved += u64::from(c.state.is_proved(k));
                 paid += u64::from(e.registered_epoch < epoch);
             }
+            // `bond` — залог для регистрации сейчас (SPEC 4.2), `epoch_blocks` — длина эпохи выплат (J-106).
+            let bond = c.next_bond();
             Reply::ok().num("nodes", total).num("paid_this_epoch", paid).num("proved_this_epoch", proved).num("epoch", epoch)
+                .num("bond", bond).str("bond_nxc", &nxc_consensus::amount::format_atoms(bond)).num("epoch_blocks", node.p.node_epoch)
         }
         "node_status" => {
             let Some(k) = &node.node_key else {
@@ -789,6 +792,7 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
                 Some(e) => r
                     .bool("registered", true)
                     .num("bond", e.bond)
+                    .str("bond_nxc", &nxc_consensus::amount::format_atoms(e.bond))
                     .num("registered_epoch", e.registered_epoch)
                     .num("missed", e.missed)
                     .bool("proved_this_epoch", c.state.is_proved(&key))

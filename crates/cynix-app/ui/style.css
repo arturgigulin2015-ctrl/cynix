@@ -180,3 +180,16 @@ body.grabbing,body.grabbing *{cursor:grabbing!important}
  background:linear-gradient(180deg,var(--g1),var(--g2));box-shadow:0 6px 18px color-mix(in srgb,var(--g2) 40%,transparent)}
 .mpw.on{background:transparent;color:var(--bad);box-shadow:none;border:1px solid color-mix(in srgb,var(--bad) 55%,transparent)}
 .mpw:disabled{opacity:.6}
+
+/* ---- J-106: узел ---- */
+.nball{width:96px;height:96px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;background:var(--bg);box-shadow:inset 0 0 0 2px var(--line);color:var(--mu);transition:.3s}
+.nball.good{color:#fff;background:radial-gradient(circle at 30% 30%,var(--g1),var(--g2) 70%);box-shadow:0 8px 26px color-mix(in srgb,var(--g2) 40%,transparent)}
+.nball.warn{color:var(--ac);box-shadow:inset 0 0 0 2px var(--ac)}
+.nball.warn .ic{animation:spin 2.4s linear infinite}
+.nball.bad{color:var(--bad);box-shadow:inset 0 0 0 2px var(--bad)}
+.nprog{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden;max-width:320px}.nprog i{display:block;height:100%;width:0;background:var(--ac);transition:width .6s}
+.kstate{display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:6px}
+.mkeep{margin-top:auto;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px;border-radius:10px;border:1px solid var(--line);font-size:13px;color:var(--mu)}
+.mkeep.on{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.mrate.bad{color:var(--bad)}.mrate.ac{color:var(--ac)}
+.khint{display:flex;gap:8px;align-items:flex-start;background:var(--acbg);color:var(--tx);border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:6px}.khint .ic{color:var(--ac);flex:none;margin-top:1px}

@@ -18,6 +18,8 @@ Cynix/
   programs/           ← launcher, node, wallet, miner, GPU bridge — separate files
   LICENSE.txt
 ```
+**Window (graphical app):** included in the Linux x64 build (`programs/cynix-app`, needs WebKitGTK 4.1 — present on Ubuntu 22.04+ desktop). Windows and Linux ARM builds are terminal-only for now.
+
 Check files against `SHA256SUMS.txt`.
 
 **Status:** testnet. Coins have no value yet.

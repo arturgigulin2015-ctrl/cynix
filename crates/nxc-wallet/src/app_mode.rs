@@ -13,6 +13,7 @@ pub const COMMANDS: &[&str] = &[
     "create <пароль>",
     "restore <12 слов> <пароль>",
     "unlock <пароль>",
+    "unlock2 <второй пароль> — для кошелька с двумя паролями (после unlock ответ second_password, J-109)",
     "lock",
     "address",
     "balance",
@@ -20,8 +21,8 @@ pub const COMMANDS: &[&str] = &[
     "fee <адрес> <сумма>",
     "send <адрес> <сумма> [комиссия]",
     "send_fast <адрес> <сумма> — перевод без ожидания майнеров: через 5 с кошелёк сам находит лёгкий блок (testnet, SPEC 3.7)",
-    "node_register <ключ узла> [адрес выплат]",
-    "node_exit <ключ узла>",
+    "node_register [свой адрес [адрес выплат]] — узел на адрес этого кошелька, залог 10 наград за блок (J-107)",
+    "node_exit — снять узел этого кошелька",
     "wallets — список кошельков устройства (J-079)",
     "wallet_add [имя] — добавить открытый кошелёк в список",
     "wallet_rename <номер> <имя>",
@@ -61,6 +62,8 @@ struct App {
     presence: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Сколько созревало при прошлом `balance` — чтобы сказать «созрело N» (J-097).
     last_maturing: Option<u64>,
+    /// Первый пароль кошелька с двумя паролями — до команды `unlock2` (J-109).
+    first_password: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -197,9 +200,17 @@ impl App {
                 self.wallet = Some(w);
                 reply
             }
-            "unlock" => {
+            "unlock" | "unlock2" => {
                 let data = std::fs::read(&self.file).map_err(|e| Reply::err("no_file", &format!("нет файла кошелька {}: {e}", self.file)))?;
-                let words = if keystore::is_encrypted(&data) {
+                // Два пароля (J-109): `unlock <первый>` → ответ `second_password` → `unlock2 <второй>`.
+                let words = if keystore::needs_two(&data) {
+                    if r.cmd == "unlock" {
+                        self.first_password = Some(r.rest(0));
+                        return Err(Reply::err("second_password", "у этого кошелька два пароля — нужен второй: unlock2 <второй пароль>"));
+                    }
+                    let first = self.first_password.take().ok_or_else(|| Reply::err("missing_arg", "сначала unlock <первый пароль>"))?;
+                    keystore::decrypt_two(&data, &first, &r.rest(0)).map_err(|_| Reply::err("bad_password", "неверный пароль (первый или второй)"))?
+                } else if keystore::is_encrypted(&data) {
                     keystore::decrypt(&data, &r.rest(0)).map_err(|_| Reply::err("bad_password", "неверный пароль"))?
                 } else if self.p.name == "mainnet" {
                     return Err(Reply::err("not_encrypted", "файл не зашифрован — в mainnet нельзя"));
@@ -319,12 +330,23 @@ impl App {
                 }
             }
             "node_register" | "node_exit" => {
-                let node_key = parse_address(r.need(0, "ключ узла")?).ok_or_else(|| Reply::err("bad_address", "адрес ключа узла с ошибкой"))?;
+                // Ключ узла — адрес этого кошелька (J-107); вписывать его не нужно. Старый вид
+                // `node_register <свой адрес> [выплаты]` тоже понимается.
                 let w = self.wallet()?;
+                let node_key = w.public;
+                let mut args: Vec<[u8; 32]> = Vec::new();
+                for a in &r.args {
+                    args.push(parse_address(a).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"))?);
+                }
+                // Первым словом может быть только свой адрес: чужой адрес не превратится тихо в «адрес выплат».
+                if args.first().is_some_and(|k| *k != node_key) {
+                    return Err(Reply::err("not_own_key", "узел регистрируется только на адрес этого кошелька"));
+                }
                 let op = if r.cmd == "node_register" {
-                    let payout = match r.arg(1) {
-                        Some(a) => parse_address(a).ok_or_else(|| Reply::err("bad_address", "адрес выплат с ошибкой"))?,
-                        None => w.public,
+                    let payout = match args.as_slice() {
+                        [] => w.public,
+                        [_, p, ..] => *p,
+                        _ => w.public,
                     };
                     NodeOp::Register { node_key, payout }
                 } else {
@@ -755,7 +777,7 @@ impl App {
 
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None };
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

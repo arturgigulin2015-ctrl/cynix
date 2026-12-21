@@ -75,6 +75,13 @@ pub fn new_mnemonic() -> String {
     mnemonic_from_entropy(&e)
 }
 
+/// Новые 24 слова (32 байта случайности) — для кошельков с крупными суммами, например фонда.
+pub fn new_mnemonic_24() -> String {
+    let mut e = [0u8; 32];
+    getrandom::fill(&mut e).expect("случайность операционной системы");
+    mnemonic_from_entropy(&e)
+}
+
 /// Проверить слова (список и контрольная сумма); вернуть исходную случайность.
 pub fn mnemonic_entropy(phrase: &str) -> Result<Vec<u8>, MnemonicError> {
     let list = wordlist();

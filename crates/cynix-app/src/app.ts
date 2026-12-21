@@ -367,7 +367,7 @@ function squareImage(f: File, size: number): Promise<string> {
 
 const NAV: [string, string, string, boolean?][] = [['wallet', 'wallet', 'NAV_WALLET'], ['history', 'clock', 'NAV_HISTORY'],
   ['earn', '', 'NAV_EARN'], ['mining', 'mine', 'NAV_MINING', true], ['node', 'net', 'NAV_NODE', true], ['market', 'store', 'NAV_MARKET'], ['', '', ''], ['info', 'info', 'NAV_INFO'], ['settings', 'gear', 'NAV_SETTINGS']];
-const READY = new Set(['wallet', 'history', 'receive', 'send', 'mining', 'info', 'settings']);
+const READY = new Set(['wallet', 'history', 'receive', 'send', 'mining', 'node', 'info', 'settings']);
 const PARENT: J = { receive: 'wallet', send: 'wallet' };
 function renderNav() {
   const on = PARENT[S.page] || S.page;
@@ -390,7 +390,7 @@ function go(p: string) {
 }
 
 // ---------- экраны ----------
-const PAGES: Record<string, () => void> = { mining: pageMining, wallet: pageWallet, history: pageHistory, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings };
+const PAGES: Record<string, () => void> = { node: pageNode, mining: pageMining, wallet: pageWallet, history: pageHistory, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings };
 
 function soon() { $('page').innerHTML = `<div class="card"><div class="h">${t('SOON')}</div><div class="mu" style="margin-top:6px">${t('SOON_TEXT')}</div></div>`; }
 
@@ -734,7 +734,7 @@ function drawMining() {
 }
 
 /** Мини-окно (J-101, J-103): отдельное маленькое окно; большое прячется, пока оно открыто. */
-async function setMini(on: boolean) { await invoke('mini', { on }).catch(e => toast(String(e))); }
+async function setMini(on: boolean, kind = 'mining') { await invoke('mini', { on, kind }).catch(e => toast(String(e))); }
 
 /** Окно Tauri, в котором открыта страница (перетаскивание, свернуть). */
 const thisWindow = () => (window as any).__TAURI__?.window?.getCurrentWindow?.();
@@ -776,6 +776,146 @@ function drawMini() {
   $('mmfound').textContent = t('MINI_BLOCKS', on ? m.blocks_found ?? 0 : 0);
   $('mmmode').textContent = on ? t('MINI_MODE_CPU', m.algo || 'RandomX', m.threads ?? '') : t('MINI_MODE_CPU_OFF');
   tickUptime();
+}
+
+// ---------- узел (J-106) ----------
+let nodeTimer = 0, nodeInfo: J = {}, nodeMine: J = {}, nodePeers: J[] = [];
+/** Плавное «работает» узла: как у майнинга — между опросами окно само прибавляет секунды. */
+let nUpBase = 0, nUpAt = 0;
+const nUpNow = () => nUpBase + Math.floor((performance.now() - nUpAt) / 1000);
+function tickNodeUp() { for (const id of ['nup', 'mnup']) { const el = document.getElementById(id); if (el) el.textContent = nUpAt ? uptime(nUpNow()) : '—'; } }
+async function refreshNode() {
+  const [st, ns, me, pe] = await Promise.all([call('node', 'status'), call('node', 'nodes'), call('node', 'node_status'), call('node', 'peers')]);
+  S.node = st; nodeInfo = ns; nodeMine = me; nodePeers = pe.ok ? pe.peers || [] : [];
+  if (st.ok) { const u = Number(st.uptime) || 0; if (u >= nUpNow() || !nUpAt) { nUpBase = u; nUpAt = performance.now(); } }
+  if (S.page === 'node') drawNode();
+  if (MINI === 'node') drawMiniNode();
+  renderBar();
+}
+const syncing = (n: J) => n.syncing === true || n.syncing === 'true';
+function pageNode() {
+  $('page').innerHTML = `<div class="mhero card">
+    <div class="nball" id="nball">${ic('net', 34)}</div>
+    <div class="mhead"><div class="h" id="nst"></div><div class="mu" id="nsub"></div><div class="nprog" id="nprog"><i></i></div></div>
+    <button class="gh minibtn" id="tomini" title="${t('MINI_HINT_NODE')}">${ic('mini', 16)}${t('MINI_OPEN')}</button>
+   </div>
+   <div class="tiles">
+    <div class="card tile"><div class="mu sm">${t('CHAIN_HEIGHT')}</div><div class="tv" id="nh">—</div><div class="mu sm" id="nhs"></div></div>
+    <div class="card tile"><div class="mu sm">${t('PEERS')}</div><div class="tv" id="np">—</div><div class="mu sm">${t('NODE_PEERS_HINT')}</div></div>
+    <div class="card tile"><div class="mu sm">${t('KEEPERS')}</div><div class="tv" id="nk">—</div><div class="mu sm" id="nks"></div></div>
+    <div class="card tile"><div class="mu sm">${t('MINE_UPTIME')}</div><div class="tv" id="nup">—</div><div class="mu sm" id="nmp"></div></div>
+   </div>
+   <div class="card"><div class="ctitle"><b>${t('NODE_PEERS_TITLE')}</b></div><div id="npl"></div></div>
+   <div class="card" id="keeper"></div>`;
+  $('tomini').onclick = () => setMini(true, 'node');
+  drawNode(); drawKeeper();
+  refreshNode().then(drawKeeper);
+  clearInterval(nodeTimer);
+  nodeTimer = window.setInterval(() => { if (S.page !== 'node') return clearInterval(nodeTimer); refreshNode(); }, 3000);
+  clearInterval(upTimer); upTimer = window.setInterval(() => { tickUptime(); tickNodeUp(); }, 250);
+}
+/** Обновить на экране узла только числа. */
+function drawNode() {
+  const n = S.node, el = document.getElementById('nball'); if (!el) return;
+  const ok = !!n.ok, sync = ok && syncing(n);
+  el.className = 'nball ' + (!ok ? 'bad' : sync ? 'warn' : 'good');
+  $('nst').textContent = !ok ? t('BAR_NODE_DOWN') : sync ? t('NODE_SYNCING') : t('NODE_OK');
+  $('nsub').textContent = !ok ? (n.text || '') : sync ? t('NODE_SYNC_OF', n.height ?? 0, n.best_peer_height ?? 0) : t('NODE_OK_HINT');
+  const bar = $('nprog'); bar.style.display = sync ? '' : 'none';
+  if (sync) { const best = Number(n.best_peer_height) || 1; (bar.firstElementChild as HTMLElement).style.width = `${Math.min(100, Math.floor(Number(n.height || 0) * 100 / best))}%`; }
+  $('nh').textContent = ok ? String(n.height) : '—';
+  $('nhs').textContent = ok && n.mempool ? t('NODE_MEMPOOL', n.mempool) : t('NODE_MEMPOOL_NONE');
+  $('np').textContent = ok ? String(n.peers) : '—';
+  $('nk').textContent = nodeInfo.ok ? String(nodeInfo.nodes) : '—';
+  $('nks').textContent = nodeInfo.ok ? t('NODE_KEEPERS_PAID', nodeInfo.paid_this_epoch ?? 0) : '';
+  $('nmp').textContent = t('NODE_NETWORK', S.info.network || '');
+  $('npl').innerHTML = nodePeers.length ? nodePeers.map(p => `<div class="row"><span class="mono">${esc(p.addr)}</span><span class="mu sm">${t('BLOCK_N', esc(p.height))}${p.checked === true || p.checked === 'true' ? ` · <span class="ok">${t('NODE_PEER_CHECKED')}</span>` : ''}</span></div>`).join('') : `<div class="mu sm">${t('NODE_NO_PEERS')}</div>`;
+  tickNodeUp();
+}
+/** «Держатель сети»: что это, залог, регистрация и снятие. Узел регистрируется только на адрес
+ * этого кошелька (J-107) — ключ вписывать не нужно. Окно только шлёт команды кошельку. */
+function drawKeeper() {
+  const k = document.getElementById('keeper'); if (!k) return;
+  const me = nodeMine;
+  // Подробности знает только узел, запущенный с ключом этого кошелька (`--node-key`).
+  const mine = me.has_key && String(me.node_key).toUpperCase() === S.address;
+  const reg = mine && (me.registered === true || me.registered === 'true');
+  const bond = nodeInfo.ok ? `${amt(nodeInfo.bond_nxc)} <small>NXC</small>` : '…';
+  const days = nodeInfo.ok ? t('NODE_EPOCH_BLOCKS', nodeInfo.epoch_blocks) : '';
+  k.innerHTML = `<div class="ctitle"><div class="h">${ic('shield')}${t('WAY_NODE')}</div></div>
+   <div class="mu" style="margin-bottom:10px">${t('KEEPER_ABOUT')}</div>
+   ${reg ? `<div class="kstate ok">${ic('shield', 16)} ${t('KEEPER_REGISTERED')}</div>
+     <div class="row"><span>${t('KEEPER_BOND')}</span><b>${amt(me.bond_nxc)} <small>NXC</small></b></div>
+     <div class="row"><span>${t('KEEPER_PROVED')}</span><b>${me.proved_this_epoch === true || me.proved_this_epoch === 'true' ? t('YES') : t('NOT_YET')}</b></div>
+     <div class="row"><span>${t('KEEPER_MISSED')}</span><b>${esc(me.missed ?? 0)}</b></div>
+     <div class="row"><span>${t('KEEPER_PAYOUT')}</span><b class="mono sm">${esc(short(String(me.payout || '')))}</b></div>` : ''}
+   <div class="row"><span>${t('KEEPER_ADDRESS')}</span><b class="mono sm">${esc(short(S.address))} · ${esc(S.name)}</b></div>
+   <div class="row"><span>${t('KEEPER_BOND_NOW')}</span><b>${bond}</b></div>
+   <div class="mu sm" style="margin:2px 0 10px">${t('KEEPER_BOND_HINT')} ${days}</div>
+   ${mine ? '' : `<div class="khint">${ic('info', 16)}<span>${t('KEEPER_RUN_HINT')}</span></div>`}
+   <div class="lbl">${t('KEEPER_PAYOUT_TO')}</div><input class="inp mono" id="kpay" placeholder="${t('KEEPER_PAYOUT_HINT')}">
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="kexit">${t('KEEPER_EXIT')}</button><button class="btn" id="kreg">${ic('shield', 16)}${t('KEEPER_REGISTER')}</button></div>`;
+  $('kreg').onclick = () => keeperAsk('register');
+  $('kexit').onclick = () => keeperAsk('exit');
+}
+function keeperAsk(what: 'register' | 'exit') {
+  const pay = ($('kpay') as HTMLInputElement).value.trim();
+  const text = what === 'register' ? t('KEEPER_CONFIRM_REG', nice(nodeInfo.bond_nxc)) : t('KEEPER_CONFIRM_EXIT');
+  modal(`<div class="h" style="margin-bottom:10px">${ic('shield')}${what === 'register' ? t('KEEPER_REGISTER') : t('KEEPER_EXIT')}</div>
+   <div class="mu">${text}</div>
+   <div class="row" style="margin-top:8px"><span>${t('KEEPER_ADDRESS')}</span><b class="mono sm">${esc(short(S.address))}</b></div>
+   ${what === 'register' ? `<div class="row"><span>${t('KEEPER_PAYOUT')}</span><b class="mono sm">${pay ? esc(short(pay.toUpperCase())) : t('KEEPER_PAYOUT_SELF')}</b></div>` : ''}
+   <div class="err" id="kerr"></div>
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="gh" id="kno">${t('CANCEL')}</button><button class="btn" id="kyes">${t('CONFIRM')}</button></div>`);
+  $('kno').onclick = closeModal;
+  $('kyes').onclick = async () => {
+    ($('kyes') as HTMLButtonElement).disabled = true;
+    // Адрес выплат передаётся вторым словом после своего адреса (`node_register <свой> <выплаты>`).
+    const cmd = what === 'exit' ? 'node_exit' : pay ? `node_register ${S.address} ${pay}` : 'node_register';
+    const r = await call('wallet', cmd);
+    if (!r.ok) {
+      const m: J = { bad_address: 'ERR_BAD_ADDRESS', not_own_key: 'KEEPER_NOT_OWN', not_enough_funds: 'ERR_NOT_ENOUGH' };
+      $('kerr').textContent = m[r.error] ? t(m[r.error]) : walletErr(r); ($('kyes') as HTMLButtonElement).disabled = false; return;
+    }
+    closeModal(); toast(what === 'register' ? t('KEEPER_REG_SENT') : t('KEEPER_EXIT_SENT'));
+    await refreshNode(); drawKeeper();
+  };
+}
+
+/** Мини-окно узла (J-106): состояние сети, высота, пиры, держатели, время работы. */
+async function startMiniNode() {
+  miniOn = true;
+  document.body.classList.add('miniwin');
+  $('minipanel').innerHTML = `<div class="mtop" id="mmdrag">${ic('net', 18)}<span>${t('NAV_NODE')}</span>
+     <div class="mbtns"><button class="mx" id="mmexit" title="${t('MINI_EXIT')}">${ic('expand', 15)}</button>
+      <button class="mx" id="mmmin" title="${t('MINI_HIDE')}">${ic('minus', 15)}</button></div></div>
+    <div class="mrate" id="mnst">—</div>
+    <div class="mline mu" id="mnl1"></div>
+    <div class="mline mu"><span id="mnl2"></span> · <span id="mnup">—</span></div>
+    <div class="mkeep" id="mnkeep"></div>`;
+  $('mmexit').onclick = () => setMini(false);
+  $('mmmin').onclick = () => thisWindow()?.minimize();
+  $('mmdrag').onmousedown = e => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    document.body.classList.add('grabbing'); thisWindow()?.startDragging();
+  };
+  const ungrab = () => document.body.classList.remove('grabbing');
+  window.addEventListener('mouseup', ungrab); window.addEventListener('blur', ungrab);
+  await refreshNode();
+  nodeTimer = window.setInterval(refreshNode, 3000);
+  upTimer = window.setInterval(tickNodeUp, 250);
+}
+function drawMiniNode() {
+  const n = S.node, el = document.getElementById('mnst'); if (!el) return;
+  const ok = !!n.ok, sync = ok && syncing(n);
+  el.textContent = !ok ? t('BAR_NODE_DOWN') : sync ? t('NODE_SYNCING') : t('NODE_OK');
+  el.className = 'mrate ' + (!ok ? 'bad' : sync ? 'ac' : '');
+  $('mnl1').textContent = ok ? `${t('BAR_HEIGHT')} ${n.height} · ${t('BAR_PEERS', n.peers)}` : '';
+  $('mnl2').textContent = t('BAR_KEEPERS', nodeInfo.ok ? nodeInfo.nodes : '…');
+  const reg = nodeMine.registered === true || nodeMine.registered === 'true';
+  $('mnkeep').innerHTML = `${ic('shield', 14)} ${reg ? t('KEEPER_REGISTERED') : nodeMine.has_key ? t('KEEPER_NOT_REGISTERED') : t('KEEPER_NO_KEY')}`;
+  $('mnkeep').className = 'mkeep' + (reg ? ' on' : '');
+  tickNodeUp();
 }
 
 function pageInfo() {
@@ -830,8 +970,10 @@ async function poll() {
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 document.addEventListener('click', e => { const p = $('pop'); if (p.innerHTML && !(e.target as HTMLElement).closest('.pop, #me')) p.innerHTML = ''; });
-const IS_MINI = new URLSearchParams(location.search).has('mini');
+const MINI = new URLSearchParams(location.search).get('mini');
+const IS_MINI = !!MINI;
 loadLang(localStorage.getItem('lang') || (navigator.language.startsWith('ru') ? 'ru' : 'en')).then(() => {
+  if (MINI === 'node') return startMiniNode();
   if (IS_MINI) return startMini();
   renderNav(); start();
   // Вернулись из мини-окна — сразу свежие показатели.

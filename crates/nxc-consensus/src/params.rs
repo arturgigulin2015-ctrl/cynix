@@ -68,6 +68,16 @@ pub struct Params {
     pub mempool_max_nonce_gap: u64,
     /// `FUND_ADDRESS` (SPEC 4.1). Заглушка до genesis: настоящий адрес вписывается при запуске сети.
     pub fund_address: [u8; 32],
+    /// `OWNER_ADDRESS` (J-110): с адреса фонда сеть принимает перевод только сюда — даже с
+    /// украденными словами фонда вывести на чужой адрес нельзя. Заглушка до решения пользователя.
+    pub fund_owner: [u8; 32],
+    /// Смена адреса фонда в работающей сети (J-113): блоки ниже `fund_switch_height` платят на
+    /// `fund_address_old` — так старые блоки проверяются как раньше. В новой сети высота 0.
+    pub fund_switch_height: u64,
+    pub fund_address_old: [u8; 32],
+    /// Каждую эпоху узлов столько десятитысячных долей баланса фонда сеть сама добавляет в пул
+    /// узлов (J-110): фонд платит узлам с залогом без ключа и не пустеет (1% в сутки).
+    pub fund_node_share_bps: u64,
 
     // --- Узлы, SPEC 4.2 ---
     /// Нижняя граница залога узла, атомы.
@@ -226,6 +236,16 @@ pub struct Params {
 }
 
 impl Params {
+    /// Адрес фонда для блока `height` (J-113).
+    pub const fn fund_at(&self, height: u64) -> [u8; 32] {
+        if height < self.fund_switch_height { self.fund_address_old } else { self.fund_address }
+    }
+
+    /// Это адрес фонда (нынешний или прежний) — к нему правила «вывод только владельцу».
+    pub fn is_fund(&self, a: &[u8; 32]) -> bool {
+        *a == self.fund_address || (self.fund_switch_height > 0 && *a == self.fund_address_old)
+    }
+
     /// Блоков в году при целевом времени блока.
     pub const fn blocks_per_year(&self) -> u64 {
         365 * 24 * 3600 / self.block_time_secs
@@ -268,9 +288,13 @@ pub const MAINNET: Params = Params {
     mempool_max_bytes: 300_000_000,
     mempool_max_nonce_gap: 64,
     fund_address: [0xF0; 32],
+    fund_owner: [0xF1; 32],
+    fund_switch_height: 0,
+    fund_address_old: [0xF0; 32],
+    fund_node_share_bps: 100,
     min_bond: 10 * COIN,
-    // 100: ~3 000 узлов при доходе 10% в год; было 2 — ~139 000 узлов (J-025).
-    bond_reward_multiple: 100,
+    // 10 (J-107, решение пользователя): ~28 000 узлов при доходе 10% в год; было 100 — ~2 800 (J-025).
+    bond_reward_multiple: 10,
     node_epoch: 720,
     proof_window: 360,
     bond_unlock: 5_040,
@@ -380,6 +404,18 @@ pub const TESTNET: Params = Params {
     seed_peers: &["92.5.151.79:9333"],
     // SLIP-44: 1 — общий coin_type тестовых сетей.
     wallet_coin_type: 1,
+    // Фонд testnet — кошелёк пользователя на 24 слова с двумя паролями (J-113), с блока 200;
+    // блоки 1–199 платили на прежнюю заглушку.
+    fund_address: [
+        0xea, 0xfd, 0xe8, 0xe7, 0x05, 0x91, 0x00, 0x57, 0x42, 0xea, 0xf6, 0x2a, 0xcf, 0x94, 0x40, 0x30, 0xda, 0x2a, 0x9e, 0xc3, 0xe9, 0x9e, 0x40, 0xc2, 0x73, 0xca, 0x01, 0x51,
+        0xfc, 0xa9, 0x1c, 0x8b,
+    ],
+    fund_switch_height: 200,
+    // Личный адрес вывода из фонда testnet — кошелёк пользователя testarturwolet (J-113).
+    fund_owner: [
+        0xa9, 0xe0, 0x11, 0x35, 0xb7, 0xb4, 0x5f, 0xfe, 0x96, 0x1c, 0xe7, 0x0f, 0x25, 0xa0, 0x5e, 0x40, 0x15, 0xba, 0x45, 0x84, 0x6d, 0x9d, 0xf0, 0xb9, 0x13, 0x61, 0xbc, 0xb9,
+        0xe7, 0x1f, 0x42, 0xf0,
+    ],
     ..MAINNET
 };
 
