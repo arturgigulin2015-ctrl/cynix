@@ -1,7 +1,8 @@
 //! Кошелёк в командной строке (J-043) — для тестовой сети; приложение будет вызывать то же ядро.
 //!
 //! ```text
-//! nxc-wallet new      --file W [--net testnet] [--words24] [--two-passwords] [--show-passwords]  новые 12 (или 24) слов и адрес; файл под 1 или 2 паролями; пароли видны при вводе
+//! nxc-wallet new      --file W [--net testnet] [--words24] [--two-passwords|--both-passwords] [--show-passwords]  новые 12 (или 24) слов; любой из двух паролей / нужны оба
+//! nxc-wallet repass   --file W [--two-passwords|--both-passwords] [--show-passwords]  сменить пароли файла
 //! nxc-wallet restore  --file W --words "…"               восстановить по словам
 //! nxc-wallet address  --file W
 //! nxc-wallet balance  --file W --node host:port [--socks 127.0.0.1:9050]
@@ -67,6 +68,22 @@ fn new_password_as(env: &str, prompt: &str) -> String {
     a
 }
 
+/// Зашифровать слова паролями по флагам (J-115): `--two-passwords` — открывает ЛЮБОЙ из двух;
+/// `--both-passwords` — нужны ОБА (J-109); без флага — один пароль.
+fn protect(words: &str, args: &[String]) -> Vec<u8> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    if has("--two-passwords") || has("--both-passwords") {
+        let first = new_password();
+        let second = new_password_as("NXC_WALLET_PASSWORD2", "Придумайте ВТОРОЙ пароль (не короче 8 символов): ");
+        if first == second {
+            fail("второй пароль должен отличаться от первого");
+        }
+        if has("--both-passwords") { keystore::encrypt_two(words, &first, &second) } else { keystore::encrypt_either(words, &first, &second) }
+    } else {
+        keystore::encrypt(words, &new_password())
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -85,17 +102,7 @@ fn main() {
         use std::io::Write;
         // Сначала пароли, потом файл: если пароль не совпал или ввод прервали, пустой файл
         // не остаётся (J-111 — пустой fund.nxcw мешал создать кошелёк заново).
-        // `--two-passwords` (J-109): файл откроется, только если верны оба пароля.
-        let bytes = if args.iter().any(|a| a == "--two-passwords") {
-            let first = new_password();
-            let second = new_password_as("NXC_WALLET_PASSWORD2", "Придумайте ВТОРОЙ пароль (не короче 8 символов): ");
-            if first == second {
-                fail("второй пароль должен отличаться от первого");
-            }
-            keystore::encrypt_two(words, &first, &second)
-        } else {
-            keystore::encrypt(words, &new_password())
-        };
+        let bytes = protect(words, &args);
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -127,6 +134,25 @@ fn main() {
             let w = Wallet::from_words(&p, &words, "", 0, 0).unwrap_or_else(|e| fail(&format!("слова не подходят: {e:?}")));
             save(&words);
             println!("Восстановлен. Адрес: {}", w.address.to_uppercase());
+        }
+        // Сменить пароли файла (J-115): открыть старыми, записать новыми; старый файл — рядом, `.old`.
+        Some("repass") => {
+            let data = std::fs::read(&file).unwrap_or_else(|e| fail(&format!("не прочитать {file}: {e}")));
+            let words = if keystore::needs_two(&data) {
+                let first = read_secret("Нынешний первый пароль: ");
+                let second = read_secret("Нынешний второй пароль: ");
+                keystore::decrypt_two(&data, &first, &second)
+            } else {
+                keystore::decrypt(&data, &read_secret("Нынешний пароль: "))
+            }
+            .unwrap_or_else(|_| fail("неверный пароль"));
+            println!("Пароль верный. Теперь новые пароли.");
+            let bytes = protect(&words, &args);
+            let old = format!("{file}.old");
+            std::fs::copy(&file, &old).unwrap_or_else(|e| fail(&format!("копия {old}: {e}")));
+            let tmp = format!("{file}.tmp");
+            std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &file)).unwrap_or_else(|e| fail(&e.to_string()));
+            println!("Пароли сменены. Старый файл сохранён: {old} — удалите его, когда проверите вход новыми паролями.");
         }
         Some("address") => println!("{}", load().address.to_uppercase()),
         Some("balance") => {

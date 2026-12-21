@@ -14,6 +14,8 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 const MAGIC: &[u8; 5] = b"NXCW1";
 /// Файл с двумя паролями (J-109): открывается, только если верны оба.
 const MAGIC2: &[u8; 5] = b"NXCW2";
+/// Файл «любой из двух паролей» (J-115): слова зашифрованы дважды, каждым паролем отдельно.
+const MAGIC3: &[u8; 5] = b"NXCW3";
 const SALT: usize = 16;
 const NONCE: usize = 12;
 
@@ -49,6 +51,17 @@ fn both(first: &str, second: &str) -> String {
     format!("{first}\u{0}{second}")
 }
 
+/// Любой из двух паролей открывает файл (J-115): два «замка» на одних словах.
+pub fn encrypt_either(words: &str, first: &str, second: &str) -> Vec<u8> {
+    let mut out = MAGIC3.to_vec();
+    for p in [first, second] {
+        let slot = seal(MAGIC, words, p);
+        out.extend_from_slice(&(slot.len() as u16).to_le_bytes());
+        out.extend_from_slice(&slot);
+    }
+    out
+}
+
 /// Нужен ли этому файлу второй пароль.
 pub fn needs_two(file: &[u8]) -> bool {
     file.starts_with(MAGIC2)
@@ -72,11 +85,23 @@ fn seal(magic: &[u8; 5], words: &str, password: &str) -> Vec<u8> {
 }
 
 pub fn is_encrypted(file: &[u8]) -> bool {
-    file.starts_with(MAGIC) || file.starts_with(MAGIC2)
+    file.starts_with(MAGIC) || file.starts_with(MAGIC2) || file.starts_with(MAGIC3)
 }
 
 /// Расшифровать слова.
 pub fn decrypt(file: &[u8], password: &str) -> Result<String, KeystoreError> {
+    if let Some(mut rest) = file.strip_prefix(MAGIC3) {
+        // Пробуем пароль на каждом «замке».
+        while rest.len() >= 2 {
+            let n = usize::from(u16::from_le_bytes([rest[0], rest[1]]));
+            let Some(slot) = rest.get(2..2 + n) else { break };
+            if let Ok(w) = decrypt(slot, password) {
+                return Ok(w);
+            }
+            rest = &rest[2 + n..];
+        }
+        return Err(KeystoreError::WrongPassword);
+    }
     if !is_encrypted(file) || file.len() < MAGIC.len() + SALT + NONCE + 16 {
         return Err(KeystoreError::NotEncrypted);
     }
@@ -112,5 +137,11 @@ mod tests {
         assert_eq!(decrypt_two(&t, "первый 1", "второй 3"), Err(KeystoreError::WrongPassword));
         assert_eq!(decrypt_two(&t, "второй 2", "первый 1"), Err(KeystoreError::WrongPassword));
         assert_eq!(decrypt(&t, "первый 1"), Err(KeystoreError::WrongPassword));
+        // Любой из двух (J-115): открывает и первый, и второй, чужой — нет.
+        let e = encrypt_either(words, "первый 1", "второй 2");
+        assert!(is_encrypted(&e) && !needs_two(&e));
+        assert_eq!(decrypt(&e, "первый 1").unwrap(), words);
+        assert_eq!(decrypt(&e, "второй 2").unwrap(), words);
+        assert_eq!(decrypt(&e, "третий"), Err(KeystoreError::WrongPassword));
     }
 }

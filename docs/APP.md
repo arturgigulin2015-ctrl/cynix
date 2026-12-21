@@ -70,7 +70,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `status` | состояние | `network`, `file` (есть ли файл), `unlocked`, `address` |
 | `create <пароль>` | новые 12 слов, файл зашифрован паролем (≥ 8 символов) | `words` (показать один раз!), `address` |
 | `restore <12 слов> <пароль>` | восстановить по словам | `address` |
-| `unlock <пароль>` / `unlock2 <второй>` / `lock` | открыть ключ / убрать из памяти (два пароля: на `unlock` ответ `second_password`, затем `unlock2`, J-109) | `address` / — |
+| `unlock <пароль>` / `unlock2 <второй>` / `lock` | открыть ключ / убрать из памяти (файл «любой из двух паролей» — обычный `unlock`, J-115; файл «нужны оба»: на `unlock` ответ `second_password`, затем `unlock2`, J-109) | `address` / — |
 | `address` | адрес | `address` |
 | `balance` | баланс у узла | `balance`, `nonce`, `height` |
 | `history [ниже высоты] [сколько]` | свои операции от новых к старым (J-093) | `items`: [{`kind` (in/out/self/reward/node_*/offer_*/deal_done), `amount_nxc`, `fee_nxc`, `peer`, `height` (0 — ждёт блока), `time`, `pending`, `maturing`, `tx`, `count` (наград подряд в строке, J-094), `from_height`}], `next` (откуда листать дальше, 0 — всё), `height`; ошибка `node_old` — узел старый |
