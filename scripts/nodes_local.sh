@@ -123,14 +123,13 @@ fi
 # --- 7. Реестр узлов (J-044) ---
 for x in ra rn rp; do $W new --net regtest --file "$T/$x" >/dev/null; done
 ra=$($W address --net regtest --file "$T/ra"); rn=$($W address --net regtest --file "$T/rn"); rp=$($W address --net regtest --file "$T/rp")
-$N --listen 127.0.0.1:19451 --mine --mine-every-ms 8 --miner "$ra" --node-key "$T/rn" --dev-clock --quit-after-secs 60 >"$T/reg" 2>&1 &
+# Ключ узла — адрес кошелька с залогом (J-107): узел отвечает на проверки ключом этого же кошелька.
+$N --listen 127.0.0.1:19451 --mine --mine-every-ms 8 --miner "$ra" --node-key "$T/ra" --dev-clock --quit-after-secs 60 >"$T/reg" 2>&1 &
 regpid=$!
 for _ in $(seq 60); do $W balance --net regtest --file "$T/ra" --node 127.0.0.1:19451 2>/dev/null | grep -q 'Баланс: *[5-9] [0-9]\{3\}' && break; sleep 1; done
-$W send --net regtest --file "$T/ra" --node 127.0.0.1:19451 --to "$rn" --amount 10 >/dev/null 2>&1
+$W node-register --net regtest --file "$T/ra" --node 127.0.0.1:19451 --node-key "$ra" --payout "$rp" >/dev/null 2>&1
 sleep 0.5
-$W node-register --net regtest --file "$T/ra" --node 127.0.0.1:19451 --node-key "$rn" --payout "$rp" >/dev/null 2>&1
-sleep 0.5
-again=$($W node-register --net regtest --file "$T/ra" --node 127.0.0.1:19451 --node-key "$rn" --payout "$rp" 2>&1)
+again=$($W node-register --net regtest --file "$T/ra" --node 127.0.0.1:19451 --node-key "$ra" --payout "$rp" 2>&1)
 for _ in $(seq 60); do $W balance --net regtest --file "$T/rp" --node 127.0.0.1:19451 2>/dev/null | grep -q 'высота сети 1[4-9][4-9][0-9]' && break; sleep 1; done
 paid=$($W balance --net regtest --file "$T/rp" --node 127.0.0.1:19451 2>&1 | grep -o 'Баланс: *[0-9 .]*' | grep -o '[0-9][0-9 .]*')
 kill $regpid 2>/dev/null; wait $regpid 2>/dev/null

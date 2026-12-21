@@ -857,7 +857,10 @@ impl Launcher {
                 "1" => {
                     let max = self.miner.call("stats").get("max_threads");
                     let t = ui.ask(&format!("Сколько ядер занять [Enter — все{}]: ", if max.is_empty() { String::new() } else { format!(", {max}") }))?;
-                    let cmd = format!("start {} {t}", self.address);
+                    // Награда может идти на любой кошелёк (J-116), например на кошелёк-запас.
+                    let to = ui.ask("Куда идут награды — адрес M1… [Enter — этот кошелёк]: ")?;
+                    let to = if to.trim().is_empty() { self.address.clone() } else { to.trim().to_uppercase() };
+                    let cmd = format!("start {to} {t}");
                     let r = self.miner.call(&cmd);
                     let maturity = if self.net == "regtest" { nxc_consensus::params::REGTEST.coinbase_maturity } else { nxc_consensus::params::TESTNET.coinbase_maturity };
                     say(&r, &format!("Майнинг включён: {} потоков. Можно выйти в меню — майнинг продолжится.", r.get("threads")));

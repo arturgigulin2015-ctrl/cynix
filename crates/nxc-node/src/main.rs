@@ -19,6 +19,7 @@
 //! пиру выдаётся до `sync_in_flight` кусков без ожидания; кусок без движения отдаётся другому.
 
 mod fill;
+mod discovery;
 mod store;
 
 
@@ -116,6 +117,8 @@ struct Node {
     mailboxes: Mutex<Mailboxes>,
     /// Рынок: какие кошельки открывали или принимали предложения с этого IP (J-083, правило узла, не сети).
     market_ips: Mutex<HashMap<std::net::IpAddr, std::collections::HashSet<[u8; 32]>>>,
+    /// Поиск пиров (J-116): адресная книга, исходящие соединения, свой номер и порт.
+    net: discovery::Net,
 }
 
 fn unix_ms() -> u128 {
@@ -517,6 +520,11 @@ impl Node {
                     // Новому узлу — наша очередь транзакций (J-086): иначе он не узнает о том,
                     // что прислали до его подключения (переводы, предложения рынка).
                     if first {
+                        // Обмен адресами (J-116): «я слушаю порт …» и «пришли известные адреса».
+                        if let Some(port) = self.net.port {
+                            peer.send(&Msg::Listen { port, id: self.net.id });
+                        }
+                        peer.send(&Msg::GetAddrs);
                         let txs: Vec<Vec<u8>> = self.chain.lock().expect("цепь").mempool.by_priority().map(|(_, t)| t.encode()).collect();
                         for t in txs {
                             peer.send(&Msg::Tx(t));
@@ -646,6 +654,21 @@ impl Node {
                             .collect()
                     };
                     peer.send(&Msg::History(items));
+                }
+                Msg::Listen { port, id } => {
+                    if id == self.net.id {
+                        self.net.mark_own(&addr);
+                        break "соединение с самим собой".into();
+                    }
+                    if let Some((ip, _)) = addr.rsplit_once(':') {
+                        self.net.learn(&self.p, &format!("{ip}:{port}"), true);
+                    }
+                }
+                Msg::GetAddrs => peer.send(&Msg::Addrs(self.net.sample(nxc_p2p::proto::MAX_ADDRS))),
+                Msg::Addrs(list) => {
+                    for a in list {
+                        self.net.learn(&self.p, &a, false);
+                    }
                 }
                 Msg::GetOffers => {
                     // Предложения из блоков и ещё ждущие блока (в мемпуле): у ждущих срок 0 — так
@@ -851,6 +874,7 @@ fn main() {
         proved_at: AtomicU64::new(u64::MAX),
         mailboxes: Mutex::new(HashMap::new()),
         market_ips: Mutex::new(HashMap::new()),
+        net: discovery::Net::new(get("--listen").and_then(|l| l.rsplit_once(':').and_then(|(_, p)| p.parse().ok())), get("--data").map(|d| std::path::PathBuf::from(d).join("peers.txt"))),
     });
     if node.p.check_pow {
         // Сеть с проверкой работы: без неё узел принимал бы блоки без труда майнеров.
@@ -897,6 +921,10 @@ fn main() {
         let n = node.clone();
         std::thread::spawn(move || {
             for s in listener.incoming().flatten() {
+                // Соединений не больше `max_connections` (J-116): лишние входящие закрываем сразу.
+                if n.peers.lock().expect("пиры").len() as u64 >= n.p.max_connections {
+                    continue;
+                }
                 let n = n.clone();
                 std::thread::spawn(move || n.handle(s));
             }
@@ -910,6 +938,7 @@ fn main() {
         targets = node.p.seed_peers.iter().map(|s| (*s).to_string()).collect();
     }
     for target in targets {
+        node.net.dialing(&target);
         let (n, socks) = (node.clone(), socks.clone());
         std::thread::spawn(move || loop {
             match connect(&target, socks.as_deref()) {
@@ -925,6 +954,10 @@ fn main() {
             std::thread::sleep(Duration::from_millis(50));
             n.tick();
         });
+    }
+    // Поиск пиров (J-116): исходящие из адресной книги до `outbound_peers` и поиск в локальной сети.
+    if socks.is_none() {
+        discovery::start(node.clone());
     }
     if has("--mine") {
         let every = Duration::from_millis(get("--mine-every-ms").and_then(|v| v.parse().ok()).unwrap_or(120_000));

@@ -7,7 +7,10 @@ use std::io::{self, Read, Write};
 use nxc_crypto::Hash;
 
 /// Версия протокола; узлы с другой старшей версией не разговаривают.
-pub const PROTOCOL: u32 = 5;
+/// 6 — обмен адресами пиров (J-116); узлы версии 5 с 6 не соединяются.
+pub const PROTOCOL: u32 = 6;
+/// Адресов в одном ответе `Addrs` не больше.
+pub const MAX_ADDRS: usize = 200;
 /// Хешей в локаторе не больше: 10 подряд + удвоение шага покрывают любую цепь.
 pub const MAX_LOCATOR: usize = 64;
 /// Записей истории счёта в одном ответе не больше (J-093): кошелёк листает страницами.
@@ -55,6 +58,12 @@ pub enum Msg {
     GetHistory { key: Hash, before: u64, limit: u16 },
     /// Ответ: записи от новых к старым, каждая — высота (0 — ждёт блока) u64 | метка блока u64 | байты транзакции.
     History(Vec<Vec<u8>>),
+    /// Узел (J-116): «я слушаю этот порт» — пир запоминает адрес «мой IP : порт». `id` — случайный
+    /// номер узла: совпал со своим — это соединение с самим собой.
+    Listen { port: u16, id: u64 },
+    /// Пришли известные тебе адреса узлов; ответ — `Addrs` (не больше `MAX_ADDRS`).
+    GetAddrs,
+    Addrs(Vec<String>),
 }
 
 fn hashes(b: &[u8]) -> Vec<Hash> {
@@ -109,6 +118,17 @@ impl Msg {
                     b.extend_from_slice(x);
                 }
                 (17, b)
+            }
+            Self::Listen { port, id } => (20, [&port.to_le_bytes()[..], &id.to_le_bytes()].concat()),
+            Self::GetAddrs => (21, Vec::new()),
+            Self::Addrs(list) => {
+                let mut b = Vec::new();
+                for a in list.iter().take(MAX_ADDRS) {
+                    let a = &a.as_bytes()[..a.len().min(255)];
+                    b.push(a.len() as u8);
+                    b.extend_from_slice(a);
+                }
+                (22, b)
             }
             Self::GetHistory { key, before, limit } => (18, [&key[..], &before.to_le_bytes(), &limit.to_le_bytes()].concat()),
             Self::History(items) => {
@@ -193,6 +213,19 @@ impl Msg {
                     i += 4 + n;
                 }
                 Self::History(items)
+            }
+            20 if b.len() == 10 => Self::Listen { port: u16::from_le_bytes([b[0], b[1]]), id: u64_at(&b, 2)? },
+            21 if b.is_empty() => Self::GetAddrs,
+            22 => {
+                let mut list = Vec::new();
+                let mut i = 0;
+                while i < b.len() && list.len() < MAX_ADDRS {
+                    let n = usize::from(b[i]);
+                    let s = b.get(i + 1..i + 1 + n).ok_or_else(|| bad("короткое сообщение"))?;
+                    list.push(String::from_utf8(s.to_vec()).map_err(|_| bad("не UTF-8"))?);
+                    i += 1 + n;
+                }
+                Self::Addrs(list)
             }
             _ => return Err(bad("неизвестное сообщение")),
         })
@@ -283,6 +316,9 @@ mod tests {
             Msg::SyncPut { mailbox: [9; 32], data: vec![1, 2, 3] },
             Msg::SyncGet { mailbox: [9; 32] },
             Msg::GetOffers,
+            Msg::Listen { port: 9333, id: 77 },
+            Msg::GetAddrs,
+            Msg::Addrs(vec!["1.2.3.4:9333".into(), "5.6.7.8:9334".into()]),
             Msg::Offers(vec![vec![1, 2], vec![]]),
             Msg::GetHistory { key: [5; 32], before: 77, limit: 200 },
             Msg::History(vec![vec![1; 20], vec![]]),

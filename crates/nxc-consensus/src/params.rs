@@ -118,6 +118,10 @@ pub struct Params {
     /// В таблице известных адресов — не больше стольких из одной подсети /16: атакующий с
     /// тысячами адресов в немногих подсетях не вытесняет честных (как addrman в Bitcoin).
     pub addrs_per_group: u64,
+    /// Адресная книга узла (J-116): столько адресов помнит и хранит на диске; соединений всего
+    /// (входящие узлы и кошельки) — не больше `max_connections`.
+    pub addr_book_size: u64,
+    pub max_connections: u64,
     /// Сообщений в секунду от одного пира и запас на всплеск; сверх — сообщение отбрасывается.
     pub msg_rate_per_sec: u64,
     pub msg_burst: u64,
@@ -309,6 +313,8 @@ pub const MAINNET: Params = Params {
     history_keep_blocks: 43_200,
     outbound_peers: 8,
     addrs_per_group: 8,
+    addr_book_size: 1_000,
+    max_connections: 200,
     msg_rate_per_sec: 50,
     msg_burst: 200,
     msg_strikes_to_ban: 100,
