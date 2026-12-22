@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5AB6FF"/><stop offset="1" stop-color="#1D4FD8"/></linearGradient></defs>
+<line x1="256.0" y1="56.0" x2="256.0" y2="94.0" stroke="#4FB3FF" stroke-width="6"/>
+<line x1="429.2" y1="156.0" x2="396.3" y2="175.0" stroke="#4FB3FF" stroke-width="6"/>
+<line x1="429.2" y1="356.0" x2="396.3" y2="337.0" stroke="#4FB3FF" stroke-width="6"/>
+<line x1="256.0" y1="456.0" x2="256.0" y2="418.0" stroke="#4FB3FF" stroke-width="6"/>
+<line x1="82.8" y1="356.0" x2="115.7" y2="337.0" stroke="#4FB3FF" stroke-width="6"/>
+<line x1="82.8" y1="156.0" x2="115.7" y2="175.0" stroke="#4FB3FF" stroke-width="6"/>
+<path d="M256.0,56.0 L429.2,156.0 L429.2,356.0 L256.0,456.0 L82.8,356.0 L82.8,156.0 Z" fill="none" stroke="url(#g)" stroke-width="32" stroke-linejoin="miter"/>
+<path d="M302.8,163.0 L256.0,136.0 L152.1,196.0 L152.1,316.0 L256.0,376.0 L359.9,316.0 L359.9,256.0" fill="none" stroke="#2350D0" stroke-width="38" stroke-linejoin="miter"/>
+<path d="M340.9,267.0 L427.2,217.2" fill="none" stroke="url(#g)" stroke-width="32"/>
+<circle cx="256.0" cy="56.0" r="19" fill="#4FB3FF"/>
+<circle cx="256.0" cy="94.0" r="10" fill="#4FB3FF"/>
+<circle cx="429.2" cy="156.0" r="19" fill="#4FB3FF"/>
+<circle cx="396.3" cy="175.0" r="10" fill="#4FB3FF"/>
+<circle cx="429.2" cy="356.0" r="19" fill="#4FB3FF"/>
+<circle cx="396.3" cy="337.0" r="10" fill="#4FB3FF"/>
+<circle cx="256.0" cy="456.0" r="19" fill="#4FB3FF"/>
+<circle cx="256.0" cy="418.0" r="10" fill="#4FB3FF"/>
+<circle cx="82.8" cy="356.0" r="19" fill="#4FB3FF"/>
+<circle cx="115.7" cy="337.0" r="10" fill="#4FB3FF"/>
+<circle cx="82.8" cy="156.0" r="19" fill="#4FB3FF"/>
+<circle cx="115.7" cy="175.0" r="10" fill="#4FB3FF"/>
+</svg>

@@ -1,8 +1,8 @@
 //! Помощники лаунчера: связь с программой в режиме `--app` и чтение её ответов (docs/APP.md, J-051).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 /// Значение поля `key` из ответа-строки JSON (плоский объект; в списке — первое вхождение).
 /// Строка возвращается без кавычек и с раскрытыми `\"`, `\\`, `\n`; число и `true/false` — как есть.
@@ -83,9 +83,10 @@ impl Resp {
 /// Запущенная программа ядра в режиме `--app`.
 pub struct App {
     pub name: String,
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// `None` — подключились к фоновой службе по TCP (J-122): закрытие окна её не останавливает.
+    child: Option<Child>,
+    input: Box<dyn Write + Send>,
+    output: BufReader<Box<dyn Read + Send>>,
 }
 
 impl App {
@@ -101,14 +102,34 @@ impl App {
             .stderr(err)
             .spawn()
             .map_err(|e| format!("не запустить {}: {e}", exe.display()))?;
-        let input = child.stdin.take().ok_or("нет ввода")?;
-        let output = BufReader::new(child.stdout.take().ok_or("нет вывода")?);
-        let mut app = Self { name, child, input, output };
+        let input: Box<dyn Write + Send> = Box::new(child.stdin.take().ok_or("нет ввода")?);
+        let output: Box<dyn Read + Send> = Box::new(child.stdout.take().ok_or("нет вывода")?);
+        let mut app = Self { name, child: Some(child), input, output: BufReader::new(output) };
         let first = app.read().map_err(|e| format!("{} не запустился: {e}; журнал {}", app.name, log.display()))?;
         if !first.ok() {
             return Err(format!("{}: {}", app.name, first.text()));
         }
         Ok(app)
+    }
+
+    /// Подключиться к фоновой службе узла (J-122): адрес управления и пароль из `control.token`.
+    pub fn connect(addr: &str, token_file: &Path) -> Result<Self, String> {
+        let token = std::fs::read_to_string(token_file).map_err(|e| format!("пароль службы {}: {e}", token_file.display()))?;
+        let sa: std::net::SocketAddr = addr.parse().map_err(|_| format!("адрес {addr}"))?;
+        let s = std::net::TcpStream::connect_timeout(&sa, std::time::Duration::from_secs(2)).map_err(|e| format!("служба {addr}: {e}"))?;
+        let w = s.try_clone().map_err(|e| e.to_string())?;
+        let mut app = Self { name: "nxc-node".into(), child: None, input: Box::new(w), output: BufReader::new(Box::new(s)) };
+        writeln!(app.input, "{}", token.trim()).map_err(|e| e.to_string())?;
+        let first = app.read()?;
+        if !first.ok() {
+            return Err(first.text());
+        }
+        Ok(app)
+    }
+
+    /// Это фоновая служба (подключились по TCP), а не дочерняя программа.
+    pub const fn is_service(&self) -> bool {
+        self.child.is_none()
     }
 
     fn read(&mut self) -> Result<Resp, String> {
@@ -132,17 +153,19 @@ impl App {
     }
 
     /// Закрыть: команда (`quit` или `stop`), потом ждать до 10 с, потом силой.
+    /// Фоновую службу закрытие не останавливает — только отключаемся (остановить: `call("stop")`).
     pub fn close(mut self, cmd: &str) {
+        let Some(mut child) = self.child.take() else { return };
         let _ = writeln!(self.input, "{cmd}");
         let _ = self.input.flush();
         for _ in 0..100 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -152,6 +175,28 @@ pub fn expand(p: &str) -> PathBuf {
         (Some(rest), Ok(home)) => Path::new(&home).join(rest),
         _ => PathBuf::from(p),
     }
+}
+
+/// Порт управления фоновой службой = порт узла + столько (9333 → 9433), J-122.
+pub const CONTROL_OFFSET: u16 = 100;
+
+/// Запустить узел отдельной службой (без окна, своя группа процессов — не закроется вместе с
+/// терминалом или окном) и подключиться к нему.
+fn start_service(exe: &Path, node_args: &[String], control: &str, dir: &Path) -> Result<App, String> {
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("node.log")).map_err(|e| format!("журнал: {e}"))?;
+    let mut cmd = Command::new(exe);
+    cmd.args(node_args).arg("--control").arg(control).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.spawn().map_err(|e| format!("не запустить службу узла: {e}"))?;
+    let token = dir.join("chain").join("control.token");
+    for _ in 0..150 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(app) = App::connect(control, &token) {
+            return Ok(app);
+        }
+    }
+    Err(format!("служба узла не ответила; журнал {}", dir.join("node.log").display()))
 }
 
 /// Запущенное ядро: узел и майнер (кошелёк открывается отдельно — после выбора файла).
@@ -175,6 +220,18 @@ impl Core {
             return Err("сеть: regtest или testnet".into());
         }
         let (host, base) = if net == "regtest" { ("127.0.0.1", 19_400u16) } else { ("0.0.0.0", 9_333) };
+        // Фоновая служба узла уже работает (J-122) — подключаемся к ней, а не запускаем второй узел.
+        if get("--dir").is_none() && get("--listen").is_none() {
+            let dir = expand(&format!("~/.cynix/{net}"));
+            let control = format!("127.0.0.1:{}", base + CONTROL_OFFSET);
+            if let Ok(node) = App::connect(&control, &dir.join("chain").join("control.token")) {
+                note("Cynix: подключаюсь к узлу, который работает в фоне.");
+                let node_addr = format!("127.0.0.1:{base}");
+                let exe = |n: &str| bin.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
+                let miner = App::start(&exe("nxc-miner"), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log"))?;
+                return Ok(Self { net, dir, bin, node_addr, node, miner });
+            }
+        }
         // Второе окно в тестовой сети (J-085): порт занят первым — берём следующий порт и свою
         // папку (`testnet-2`, …): своя цепь, свой кошелёк, свой список кошельков.
         let copy = if get("--dir").is_none() && get("--listen").is_none() && net == "testnet" {
@@ -206,7 +263,13 @@ impl Core {
         }
         note(&format!("Cynix: запускаю узел (сеть {net}, папка {})…", dir.display()));
         let exe = |n: &str| bin.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
-        let node = App::start(&exe("nxc-node"), &node_args, &dir.join("node.log"))?;
+        // «Узел в фоне» включён (J-122): узел — отдельная служба, живёт после закрытия окна.
+        let node = if copy == 0 && dir.join("background").exists() {
+            let control = format!("127.0.0.1:{}", port.parse::<u16>().unwrap_or(base) + CONTROL_OFFSET);
+            start_service(&exe("nxc-node"), &node_args, &control, &dir)?
+        } else {
+            App::start(&exe("nxc-node"), &node_args, &dir.join("node.log"))?
+        };
         let miner = App::start(&exe("nxc-miner"), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log"))?;
         Ok(Self { net, dir, bin, node_addr, node, miner })
     }

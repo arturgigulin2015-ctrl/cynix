@@ -332,6 +332,14 @@ impl Launcher {
     /// После входа: записать кошелёк в список; если его там не было (вошли, а не создали
     /// здесь), — предложить синхронизацию с другим устройством (J-079).
     fn after_login(&mut self, ui: &mut Ui, created: bool) -> Result<(), Quit> {
+        // Автозапуск своего узла (J-120): включён и кошелёк — оформленный узел → отвечать на проверки.
+        // Узел следит за этим кошельком — уведомления «пришло», «созрело» (J-122).
+        let watch = format!("watch {}", self.address);
+        self.node.call(&watch);
+        let cmd = format!("node_status {}", self.address);
+        if self.node_auto() && self.node.call(&cmd).get("registered") == "true" {
+            self.node_on();
+        }
         let list = self.wallet_list(Path::new(""));
         let known = list.iter().any(|w| field(w, "current").as_deref() == Some("true"));
         if known {
@@ -657,7 +665,7 @@ impl Launcher {
     fn deal_chat(&mut self, ui: &mut Ui, id: &str) -> Result<(), Quit> {
         let mut shown = 0;
         let mut cmd = format!("chat_read {id}");
-        println!("  Чат сделки. Сообщения зашифрованы, узлы их не читают. Enter — обновить, 0 — выйти.");
+        println!("  Чат сделки. Сообщения зашифрованы, узлы их не читают и хранят до 7 дней (чем длиннее переписка, тем меньше). Enter — обновить, 0 — выйти.");
         loop {
             let r = self.wallet().call(&cmd);
             if !r.ok() {
@@ -670,7 +678,7 @@ impl Launcher {
                 }
                 shown = msgs.len();
                 if r.get("peer_online") != "true" {
-                    println!("  (собеседник ещё не открывал чат)");
+                    println!("  (собеседник ещё не заходил в кошелёк после начала сделки — написать пока нельзя)");
                 }
             }
             let line = ui.ask("  > ")?;
@@ -875,9 +883,77 @@ impl Launcher {
         }
     }
 
+    /// Файл-метка «запускать свой узел автоматически» (J-120).
+    fn node_auto(&self) -> bool {
+        self.dir.join("node_auto").exists()
+    }
+
+    /// Свой узел начинает отвечать на проверки ключом этого кошелька (J-120): ключ идёт от
+    /// кошелька к узлу по каналу между своими программами, человеку не показывается.
+    fn node_on(&mut self) -> bool {
+        let s = self.wallet().call("node_secret");
+        let secret = s.get("secret");
+        !secret.is_empty() && self.node.call(&format!("node_key {secret}")).ok()
+    }
+
+    /// Строка состояния своего узла: не оформлен / оформляется / оформлен — с какого блока / работает.
+    fn node_line(&mut self) -> String {
+        let cmd = format!("node_status {}", self.address);
+        let s = self.node.call(&cmd);
+        let num = |k: &str| s.get(k).parse::<u64>().unwrap_or(0);
+        let kind = if s.get("free") == "true" { "бесплатный" } else { "с залогом" };
+        if s.get("registered") != "true" {
+            return if s.get("pending") == "true" { "Ваш узел оформляется — ждёт записи в блок (обычно до минуты).".into() } else { "Узел не оформлен.".into() };
+        }
+        let (h, from) = (num("height"), num("eligible_from"));
+        let on = s.get("has_key") == "true";
+        if h + 1 < from {
+            let secs = (from - h) * num("block_time_secs").max(1);
+            return format!("Ваш узел оформлен ({kind}). Начнёт получать выплаты с блока {from} — подождите ~{} ч {} мин. {}", secs / 3600, secs % 3600 / 60, if on { "Включён." } else { "Сейчас выключен — включите (пункт 6)." });
+        }
+        if on {
+            let proved = if s.get("proved_this_epoch") == "true" { "в эти сутки уже ответил на проверку" } else { "ждёт своей проверки" };
+            format!("Ваш узел работает ({kind}): {proved}. Пропусков подряд: {}.", s.get("missed"))
+        } else {
+            format!("Ваш узел оформлен ({kind}), но выключен — не отвечает на проверки и не получает выплаты. Включите (пункт 6).")
+        }
+    }
+
     fn node_menu(&mut self, ui: &mut Ui) -> Result<(), Quit> {
         loop {
-            match ui.menu("Узел", &[("1", "Состояние"), ("2", "Пиры"), ("3", "Держатели сети"), ("4", "Зарегистрировать узел (залог)"), ("5", "Снять узел"), ("0", "Назад")])?.as_str() {
+            println!("\n  {}", self.node_line());
+            let auto = if self.node_auto() { "Автозапуск узла: вкл (выключить)" } else { "Автозапуск узла: выкл (включить)" };
+            let bg_on = self.dir.join("background").exists();
+            let bg = if bg_on { "Узел в фоне после закрытия: вкл (выключить)" } else { "Узел в фоне после закрытия: выкл (включить)" };
+            let notify_on = self.node.call("notify status").get("notify") == "true";
+            let nt = if notify_on { "Уведомления рабочего стола: вкл (выключить)" } else { "Уведомления рабочего стола: выкл (включить)" };
+            match ui.menu("Узел", &[("1", "Состояние сети"), ("2", "Пиры"), ("3", "Держатели сети"), ("4", "Оформить узел (бесплатно или с залогом)"), ("5", "Снять узел"), ("6", "Включить мой узел"), ("7", "Выключить мой узел"), ("8", auto), ("9", bg), ("10", nt), ("0", "Назад")])?.as_str() {
+                "9" => {
+                    let f = self.dir.join("background");
+                    if bg_on {
+                        let _ = std::fs::remove_file(&f);
+                        println!("  ✔ Выключено: узел будет закрываться вместе с программой.");
+                        if self.node.is_service() && ui.yes("  Узел сейчас работает в фоне. Остановить его при выходе из программы?")? {
+                            let _ = std::fs::write(self.dir.join("stop_service"), "1\n");
+                        }
+                    } else {
+                        let _ = std::fs::write(&f, "1\n");
+                        println!("  ✔ Включено: со следующего запуска узел работает в фоне и не закрывается вместе с программой.");
+                    }
+                }
+                "10" => say(&self.node.call(if notify_on { "notify off" } else { "notify on" }), if notify_on { "Уведомления выключены." } else { "Уведомления включены: «пришло», «созрело» — даже когда программа закрыта (если узел в фоне)." }),
+                "6" => say(&Resp(if self.node_on() { r#"{"ok":true}"#.into() } else { r#"{"ok":false,"text":"не удалось передать ключ узлу"}"#.into() }), "Узел включён: отвечает на проверки от имени этого кошелька."),
+                "7" => say(&self.node.call("node_key_off"), "Узел выключен: на проверки не отвечает."),
+                "8" => {
+                    let f = self.dir.join("node_auto");
+                    if self.node_auto() {
+                        let _ = std::fs::remove_file(&f);
+                        println!("  ✔ Автозапуск выключен.");
+                    } else {
+                        let _ = std::fs::write(&f, "1\n");
+                        println!("  ✔ Автозапуск включён: после входа в кошелёк оформленный узел включится сам.");
+                    }
+                }
                 "1" => {
                     let s = self.node.call("status");
                     println!("  Сеть: {}\n  Высота: {} (лучший пир: {})\n  Догоняет сеть: {}", s.get("network"), s.get("height"), s.get("best_peer_height"), if s.get("syncing") == "true" { "да" } else { "нет" });
@@ -902,10 +978,14 @@ impl Launcher {
                 }
                 "4" => {
                     println!("  Узел регистрируется на адрес этого кошелька: {}", self.address);
-                    println!("  Чтобы получать выплаты, узел должен отвечать на проверки: запустите nxc-node с --node-key <файл этого кошелька>.");
+                    println!("  После оформления включите узел (пункт 6) или автозапуск (пункт 8) — тогда он отвечает на проверки и получает выплаты.");
+                    println!("  1) Бесплатно — без залога; выплаты из малой доли (10%) пула узлов");
+                    println!("  2) С залогом (10 наград за блок, вернётся при выходе) — выплаты из основной доли (90%)");
+                    let kind = if ui.ask("Выбор [1/2]: ")? == "2" { "node_register" } else { "node_register_free" };
                     let payout = ui.ask("Адрес выплат [Enter — этот кошелёк]: ")?;
-                    if ui.yes("Залог (10 наград за блок) спишется с этого кошелька. Регистрировать?")? {
-                        let cmd = if payout.is_empty() { "node_register".to_string() } else { format!("node_register {} {payout}", self.address) };
+                    let q = if kind == "node_register" { "Залог спишется с этого кошелька. Регистрировать?" } else { "Зарегистрировать бесплатный узел (только комиссия)?" };
+                    if ui.yes(q)? {
+                        let cmd = if payout.is_empty() { kind.to_string() } else { format!("{kind} {} {payout}", self.address) };
                         say(&self.wallet().call(&cmd), "Регистрация отправлена: выплаты — со следующей эпохи (~сутки).");
                     }
                     ui.pause()?;
@@ -921,11 +1001,16 @@ impl Launcher {
         }
     }
 
-    fn shutdown(self) {
+    fn shutdown(mut self) {
         println!("Закрываю: майнер, кошелёк, узел…");
         self.core.miner.close("quit");
         if let Some(w) = self.wallet {
             w.close("quit");
+        }
+        // Фоновая служба (J-122) не останавливается, если не попросили остановить при выходе.
+        if self.core.node.is_service() && self.core.dir.join("stop_service").exists() {
+            let _ = std::fs::remove_file(self.core.dir.join("stop_service"));
+            self.core.node.call("stop");
         }
         self.core.node.close("stop");
         println!("Готово.");

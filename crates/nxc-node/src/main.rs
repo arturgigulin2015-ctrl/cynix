@@ -18,8 +18,10 @@
 //! хеши; качаем только у тех, чьи хеши совпали с планом. Недостающее режется на куски, каждому
 //! пиру выдаётся до `sync_in_flight` кусков без ожидания; кусок без движения отдаётся другому.
 
+mod chat;
 mod fill;
 mod discovery;
+mod service;
 mod store;
 
 
@@ -110,15 +112,19 @@ struct Node {
     /// Когда последний раз просили хеши у самого тяжёлого пира (без плана).
     asked_at: Mutex<Option<Instant>>,
     /// Ключ полного узла (`--node-key`): узел сам отвечает на проверки хранения (J-044).
-    node_key: Option<nxc_crypto::Keypair>,
+    node_key: Mutex<Option<nxc_crypto::Keypair>>,
     /// Высота, на которой последний раз пробовали ответить.
     proved_at: AtomicU64,
     /// Ящики синхронизации устройств (J-079): ящик → (когда положили, зашифрованные байты).
     mailboxes: Mutex<Mailboxes>,
+    /// Чат сделок (J-127). Порядок блокировок: `chain` раньше `chats`.
+    chats: Mutex<chat::Chats>,
     /// Рынок: какие кошельки открывали или принимали предложения с этого IP (J-083, правило узла, не сети).
     market_ips: Mutex<HashMap<std::net::IpAddr, std::collections::HashSet<[u8; 32]>>>,
     /// Поиск пиров (J-116): адресная книга, исходящие соединения, свой номер и порт.
     net: discovery::Net,
+    /// Слежка за адресами и уведомления (J-122).
+    watch: service::WatchCell,
 }
 
 fn unix_ms() -> u128 {
@@ -181,6 +187,31 @@ impl Node {
                 peer.send(msg);
             }
         }
+    }
+
+    /// Записки чата от кошелька или узла (J-127): берём только от участников живых сделок, новые
+    /// пересылаем остальным. Уже известные не пересылаются — рассылка не ходит по кругу.
+    fn on_chat(&self, items: &[Vec<u8>], from: u64) -> Result<(), chat::Forged> {
+        let notes: Vec<nxc_p2p::chat::Note> = {
+            let c = self.chain.lock().expect("цепь");
+            let member = |n: &nxc_p2p::chat::Note| c.state.offer(&n.offer).is_some_and(|o| o.owner == n.from || o.taker == Some(n.from));
+            items.iter().filter_map(|b| nxc_p2p::chat::Note::decode(b)).filter(member).collect()
+        };
+        let now = (unix_ms() / 1_000) as u64;
+        let mut fresh = Vec::new();
+        {
+            let mut chats = self.chats.lock().expect("чаты");
+            for n in notes {
+                let bytes = n.encode();
+                if chats.add(&self.p, n, now)? {
+                    fresh.push(bytes);
+                }
+            }
+        }
+        if !fresh.is_empty() {
+            self.broadcast(&Msg::ChatPut(fresh), Some(from));
+        }
+        Ok(())
     }
 
     fn max_frame(&self) -> u32 {
@@ -425,7 +456,8 @@ impl Node {
 
     /// Ключ узла задан и узел в реестре — раз на новой высоте попробовать ответить на проверку.
     fn prove_storage(&self) {
-        let Some(k) = &self.node_key else { return };
+        let Some(k) = self.node_key.lock().expect("ключ узла").clone() else { return };
+        let k = &k;
         let mut c = self.chain.lock().expect("цепь");
         let h = c.height();
         if self.proved_at.swap(h, Ordering::Relaxed) == h {
@@ -529,6 +561,10 @@ impl Node {
                         for t in txs {
                             peer.send(&Msg::Tx(t));
                         }
+                        let notes = self.chats.lock().expect("чаты").recent((unix_ms() / 1_000) as u64, self.p.max_block_bytes as usize / 4);
+                        if !notes.is_empty() {
+                            peer.send(&Msg::ChatPut(notes));
+                        }
                     }
                 }
                 Msg::Locator(loc) => peer.send(&self.hashes_after(&loc)),
@@ -606,6 +642,26 @@ impl Node {
                     let ttl = std::time::Duration::from_secs(self.p.devsync_ttl_secs);
                     let items = self.mailboxes.lock().expect("ящики").get(&mailbox).map(|v| v.iter().filter(|(t, _)| t.elapsed() < ttl).map(|(_, d)| d.clone()).collect()).unwrap_or_default();
                     peer.send(&Msg::SyncBox { you: addr.clone(), items });
+                }
+                Msg::ChatPut(items) | Msg::Chat(items) => {
+                    if self.on_chat(&items, id).is_err() {
+                        break "поддельная подпись в чате".into();
+                    }
+                }
+                Msg::ChatGet { offer } => {
+                    let (items, ask) = {
+                        let mut c = self.chats.lock().expect("чаты");
+                        // Кошелёк открыл чат — заодно спросить другие узлы: ответ увидит следующее чтение.
+                        let ask = !peer.is_node.load(Ordering::Relaxed) && c.should_ask(offer, (unix_ms() / 1_000) as u64);
+                        (c.of(&offer), ask)
+                    };
+                    peer.send(&Msg::Chat(items));
+                    if ask {
+                        let nodes: Vec<Arc<Peer>> = self.peers.lock().expect("пиры").values().filter(|p| p.is_node.load(Ordering::Relaxed)).cloned().collect();
+                        for n in nodes {
+                            n.send(&Msg::ChatGet { offer });
+                        }
+                    }
                 }
                 Msg::GetAccount { key, amount } => {
                     let m = {
@@ -762,6 +818,9 @@ fn connect(target: &str, socks: Option<&str>) -> std::io::Result<TcpStream> {
 /// Ответ на команду окна (режим `--app`).
 fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Reply> {
     use nxc_p2p::app::{Reply, hex};
+    if let Some(x) = service::reply(node, r) {
+        return Some(x);
+    }
     let peers: Vec<Arc<Peer>> = node.peers.lock().expect("пиры").values().cloned().collect();
     Some(match r.cmd.as_str() {
         "status" => {
@@ -792,9 +851,10 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
         "nodes" => {
             let c = node.chain.lock().expect("цепь");
             let epoch = (c.height() + 1) / node.p.node_epoch;
-            let (mut total, mut proved, mut paid) = (0u64, 0u64, 0u64);
+            let (mut total, mut proved, mut paid, mut free) = (0u64, 0u64, 0u64, 0u64);
             for (k, e) in c.state.nodes() {
                 total += 1;
+                free += u64::from(e.bond == 0);
                 proved += u64::from(c.state.is_proved(k));
                 paid += u64::from(e.registered_epoch < epoch);
             }
@@ -802,20 +862,55 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
             let bond = c.next_bond();
             Reply::ok().num("nodes", total).num("paid_this_epoch", paid).num("proved_this_epoch", proved).num("epoch", epoch)
                 .num("bond", bond).str("bond_nxc", &nxc_consensus::amount::format_atoms(bond)).num("epoch_blocks", node.p.node_epoch)
+                // Бесплатные узлы (J-118): сколько их и какая доля пула им идёт, % (остальное — узлам с залогом).
+                .num("free", free).num("free_share", node.p.node_free_share_percent).num("bond_share", 100u64.saturating_sub(node.p.node_free_share_percent))
         }
+        // Включить / выключить ответы на проверки ключом кошелька без перезапуска (J-120).
+        "node_key" => {
+            let hex = r.arg(0)?;
+            let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+            let Ok(secret) = <[u8; 32]>::try_from(bytes.as_slice()) else {
+                return Some(Reply::err("bad_key", "ключ — 64 шестнадцатеричных знака"));
+            };
+            let k = nxc_crypto::Keypair::from_secret(&secret);
+            let addr = nxc_crypto::wallet_keys::address(&k.public()).to_uppercase();
+            log(&format!("ключ узла задан: {addr}"));
+            *node.node_key.lock().expect("ключ узла") = Some(k);
+            node.proved_at.store(u64::MAX, Ordering::Relaxed);
+            Reply::ok().str("node_key", &addr)
+        }
+        "node_key_off" => {
+            *node.node_key.lock().expect("ключ узла") = None;
+            log("ключ узла убран: на проверки не отвечаю");
+            Reply::ok()
+        }
+        // `node_status [адрес]` (J-120): состояние узла этого адреса (или ключа узла): оформляется
+        // (ждёт блока), оформлен и с какого блока начнёт получать, отвечает ли сейчас.
         "node_status" => {
-            let Some(k) = &node.node_key else {
+            let own = node.node_key.lock().expect("ключ узла").as_ref().map(nxc_crypto::Keypair::public);
+            let asked = r.arg(0).and_then(nxc_crypto::wallet_keys::parse_address);
+            let Some(key) = asked.or(own) else {
                 return Some(Reply::ok().bool("has_key", false));
             };
-            let key = k.public();
             let c = node.chain.lock().expect("цепь");
-            let r = Reply::ok().bool("has_key", true).str("node_key", &nxc_crypto::wallet_keys::address(&key).to_uppercase());
+            let height = c.height();
+            let pending = c.mempool.by_priority().any(|(_, t)| matches!(t, Tx::Node(n) if n.from == key && matches!(n.op, nxc_chain::NodeOp::Register { .. } | nxc_chain::NodeOp::RegisterFree { .. })));
+            let r = Reply::ok()
+                .bool("has_key", own == Some(key))
+                .bool("key_set", own.is_some())
+                .str("node_key", &nxc_crypto::wallet_keys::address(&key).to_uppercase())
+                .num("height", height)
+                .num("block_time_secs", node.p.block_time_secs)
+                .bool("pending", pending);
             match c.state.node(&key) {
                 None => r.bool("registered", false),
                 Some(e) => r
+                    .num("eligible_from", (e.registered_epoch + 1) * node.p.node_epoch)
+                    .num("call", c.node_call((height + 1) / node.p.node_epoch, &key).unwrap_or(0))
                     .bool("registered", true)
                     .num("bond", e.bond)
                     .str("bond_nxc", &nxc_consensus::amount::format_atoms(e.bond))
+                    .bool("free", e.bond == 0)
                     .num("registered_epoch", e.registered_epoch)
                     .num("missed", e.missed)
                     .bool("proved_this_epoch", c.state.is_proved(&key))
@@ -865,14 +960,16 @@ fn main() {
         store: Mutex::new(None),
         sync: Mutex::new(None),
         asked_at: Mutex::new(None),
-        node_key: get("--node-key").map(|f| {
+        node_key: Mutex::new(get("--node-key").map(|f| {
             let (words, _) = nxc_wallet::read_words(&f).unwrap_or_else(|e| panic!("{e}"));
             let w = nxc_wallet::Wallet::from_words(&p_for_key, &words, "", 0, 0).unwrap_or_else(|e| panic!("слова в {f}: {e:?}"));
             log(&format!("ключ узла: {}", w.address.to_uppercase()));
             w.keypair().clone()
-        }),
+        })),
         proved_at: AtomicU64::new(u64::MAX),
+        watch: Mutex::new(service::Watch::new(get("--data").map(std::path::PathBuf::from))),
         mailboxes: Mutex::new(HashMap::new()),
+        chats: Mutex::new(chat::Chats::default()),
         market_ips: Mutex::new(HashMap::new()),
         net: discovery::Net::new(get("--listen").and_then(|l| l.rsplit_once(':').and_then(|(_, p)| p.parse().ok())), get("--data").map(|d| std::path::PathBuf::from(d).join("peers.txt"))),
     });
@@ -898,6 +995,7 @@ fn main() {
         *c = chain;
         drop(c);
         *node.store.lock().expect("диск") = Some(st);
+        *node.chats.lock().expect("чаты") = chat::Chats::open(&node.p, Some(std::path::PathBuf::from(&dir).join("chats.dat")), (unix_ms() / 1_000) as u64);
     }
     log(&format!("узел Cynix, сеть {}", node.p.name));
     let fill_n = get("--fill-blocks").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
@@ -955,6 +1053,14 @@ fn main() {
             n.tick();
         });
     }
+    {
+        let n = node.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let live: HashSet<Hash> = n.chain.lock().expect("цепь").state.offers().map(|(id, _)| *id).collect();
+            n.chats.lock().expect("чаты").sweep(&n.p, (unix_ms() / 1_000) as u64, |o| live.contains(o));
+        });
+    }
     // Поиск пиров (J-116): исходящие из адресной книги до `outbound_peers` и поиск в локальной сети.
     if socks.is_none() {
         discovery::start(node.clone());
@@ -968,10 +1074,10 @@ fn main() {
         std::thread::spawn(move || n.mine(every, miner));
     }
 
-    if has("--app") {
+    // Команды окна — одинаковые для `--app` (через ввод) и для фоновой службы (`--control`, J-122).
+    let command: service::Command = {
         let n = node.clone();
-        let stdin = std::io::stdin();
-        nxc_p2p::app::serve("nxc-node", &["status", "peers", "nodes", "node_status", "stop"], stdin.lock(), std::io::stdout(), |r| {
+        Arc::new(move |r| {
             if r.cmd == "stop" {
                 log("остановка по команде");
                 // Сначала ответ окну, потом выход; блоки уже на диске — каждый пишется при приёме.
@@ -982,7 +1088,24 @@ fn main() {
                 return Some(nxc_p2p::app::Reply::ok());
             }
             app_reply(&n, r)
-        });
+        })
+    };
+    service::start_watch(node.clone());
+    if let Some(addr) = get("--control") {
+        let dir = get("--data").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+        let _ = std::fs::create_dir_all(&dir);
+        service::control(&addr, dir.join("control.token"), command.clone());
+    }
+    if has("--app") {
+        let stdin = std::io::stdin();
+        let c = command.clone();
+        nxc_p2p::app::serve(
+            "nxc-node",
+            &["status", "peers", "nodes", "node_status [адрес]", "node_key <секрет> — отвечать на проверки ключом кошелька (J-120)", "node_key_off", "watch <адрес> / unwatch <адрес>", "notify on|off|status — уведомления рабочего стола (J-122)", "stop"],
+            stdin.lock(),
+            std::io::stdout(),
+            |r| c(r),
+        );
         return; // окно закрыло ввод — узел выходит
     }
     let exit_at = get("--exit-at-height").and_then(|v| v.parse::<u64>().ok());

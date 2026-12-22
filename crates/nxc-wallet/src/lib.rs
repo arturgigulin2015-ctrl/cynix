@@ -23,6 +23,8 @@ use nxc_p2p::proto::{Msg, socks5_connect};
 
 pub struct Wallet {
     key: Keypair,
+    /// Секрет ключа — только для того, чтобы свой узел отвечал на проверки (J-120).
+    secret: [u8; 32],
     pub public: PublicKey,
     pub address: String,
 }
@@ -89,10 +91,16 @@ impl Wallet {
         let (secret, _) = slip10_ed25519(&seed, &[44, p.wallet_coin_type, account, 0, index]);
         let key = Keypair::from_secret(&secret);
         let public = key.public();
-        Ok(Self { key, public, address: address(&public) })
+        Ok(Self { key, secret, public, address: address(&public) })
     }
 
     /// Ключ (для узла: его ключ `node_key` — это кошелёк из своих слов).
+    /// Секрет ключа шестнадцатерично — передать своему узлу (`node_key`), чтобы он отвечал на
+    /// проверки от имени этого кошелька (J-120). Не показывать человеку.
+    pub fn secret_hex(&self) -> String {
+        self.secret.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     pub const fn keypair(&self) -> &Keypair {
         &self.key
     }
@@ -171,6 +179,19 @@ impl NodeClient {
         })
     }
 
+    /// Положить записки чата сделки на узел (J-127); принял ли он их — видно по `chat_get`.
+    pub fn chat_put(&mut self, notes: &[nxc_p2p::chat::Note]) -> std::io::Result<()> {
+        Msg::ChatPut(notes.iter().map(nxc_p2p::chat::Note::encode).collect()).write(&mut self.writer)
+    }
+
+    /// Все записки сделки, которые есть у узла.
+    pub fn chat_get(&mut self, offer: [u8; 32]) -> std::io::Result<Vec<Vec<u8>>> {
+        self.ask(&Msg::ChatGet { offer }, |m| match m {
+            Msg::Chat(items) => Some(items),
+            _ => None,
+        })
+    }
+
     /// Все предложения и сделки рынка (SPEC 4.5): (номер, предложение).
     pub fn offers(&mut self) -> std::io::Result<Vec<([u8; 32], nxc_state::Offer)>> {
         let items = self.ask(&Msg::GetOffers, |m| match m {
@@ -245,7 +266,7 @@ impl NodeClient {
 /// Запись истории для человека (J-093): что это, сколько, комиссия, с кем.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
-    /// `in`, `out`, `self`, `reward`, `node_register`, `node_exit`, `node_proof`,
+    /// `in`, `out`, `self`, `reward`, `node_register`, `node_register_free`, `node_exit`, `node_proof`,
     /// `offer_open`, `offer_cancel`, `offer_take`, `deal_done`.
     pub kind: &'static str,
     pub amount: u64,
@@ -263,6 +284,7 @@ pub fn history_entry(me: &PublicKey, t: &Tx) -> HistoryEntry {
         Tx::Transfer(x) => e("in", x.amount, 0, Some(x.from)),
         Tx::Node(n) => match &n.op {
             NodeOp::Register { .. } => e("node_register", 0, n.fee, None),
+            NodeOp::RegisterFree { .. } => e("node_register_free", 0, n.fee, None),
             NodeOp::Exit { .. } => e("node_exit", 0, n.fee, None),
             NodeOp::Proof { .. } => e("node_proof", 0, n.fee, None),
             NodeOp::OfferOpen { amount, .. } => e("offer_open", *amount, n.fee, None),

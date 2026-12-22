@@ -10,8 +10,10 @@ use nxc_wallet::{NodeClient, Wallet, keystore};
 
 pub const COMMANDS: &[&str] = &[
     "status",
-    "create <пароль>",
-    "restore <12 слов> <пароль>",
+    "create <пароль> — новые 12 слов",
+    "create24 <пароль> — новые 24 слова (J-117)",
+    "password2 <второй пароль> — перед create/create24/restore: кошелёк откроет любой из двух паролей (J-115, J-117)",
+    "restore <12 или 24 слова> <пароль>",
     "unlock <пароль>",
     "unlock2 <второй пароль> — для кошелька с двумя паролями (после unlock ответ second_password, J-109)",
     "lock",
@@ -22,7 +24,9 @@ pub const COMMANDS: &[&str] = &[
     "send <адрес> <сумма> [комиссия]",
     "send_fast <адрес> <сумма> — перевод без ожидания майнеров: через 5 с кошелёк сам находит лёгкий блок (testnet, SPEC 3.7)",
     "node_register [свой адрес [адрес выплат]] — узел на адрес этого кошелька, залог 10 наград за блок (J-107)",
+    "node_register_free [свой адрес [адрес выплат]] — бесплатный узел: без залога, выплаты из малой доли пула (J-118)",
     "node_exit — снять узел этого кошелька",
+    "node_secret — ключ для своего узла (передаётся узлу командой node_key; человеку не показывать, J-120)",
     "wallets — список кошельков устройства (J-079)",
     "wallet_add [имя] — добавить открытый кошелёк в список",
     "wallet_rename <номер> <имя>",
@@ -56,7 +60,7 @@ struct App {
     received: Vec<(String, Vec<u8>)>,
     /// Ключ чата сделок — из слов открытого кошелька (J-084).
     chat: Option<x25519_dalek::StaticSecret>,
-    /// Переписка по сделкам: номер → (моё ли, номер сообщения, текст).
+    /// Переписка по сделкам: номер → сообщения по времени.
     chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
     /// Фоновая отметка «я в сети» для своих предложений (J-091); `true` — остановить.
     presence: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -64,6 +68,8 @@ struct App {
     last_maturing: Option<u64>,
     /// Первый пароль кошелька с двумя паролями — до команды `unlock2` (J-109).
     first_password: Option<String>,
+    /// Второй пароль для следующего create/create24/restore (`password2`, J-117): откроет любой из двух.
+    second_password: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -82,8 +88,8 @@ fn n_offers_match(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Сообщение чата: моё ли, номер, текст.
-type Message = (bool, [u8; 12], String);
+/// Сообщение чата: время, номер, моё ли, текст.
+type Message = (u64, [u8; 12], bool, String);
 
 fn esc(s: &str) -> String {
     nxc_p2p::app::json_str(s)
@@ -154,7 +160,7 @@ impl App {
 
     fn save(&mut self, words: &str, password: &str) -> Result<Wallet, Reply> {
         use std::io::Write;
-        if password.chars().count() < 8 {
+        if password.chars().count() < 8 || self.second_password.as_ref().is_some_and(|p| p.chars().count() < 8) {
             return Err(Reply::err("weak_password", "пароль короче 8 символов"));
         }
         let w = Wallet::from_words(&self.p, words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("слова не подходят: {e:?}")))?;
@@ -165,7 +171,12 @@ impl App {
         let mut f = o
             .open(&self.file)
             .map_err(|e| Reply::err("file_exists", &format!("не создать {} (уже есть?): {e}", self.file)))?;
-        f.write_all(&keystore::encrypt(words, password)).map_err(|e| Reply::err("io", &e.to_string()))?;
+        // Второй пароль задан командой `password2` — файл откроет любой из двух (NXCW3, J-115).
+        let bytes = match self.second_password.take() {
+            Some(second) => keystore::encrypt_either(words, password, &second),
+            None => keystore::encrypt(words, password),
+        };
+        f.write_all(&bytes).map_err(|e| Reply::err("io", &e.to_string()))?;
         Ok(w)
     }
 
@@ -177,8 +188,16 @@ impl App {
                 .bool("file", std::path::Path::new(&self.file).exists())
                 .bool("unlocked", self.wallet.is_some())
                 .str("address", &self.wallet.as_ref().map(addr_of).unwrap_or_default()),
-            "create" => {
-                let words = new_mnemonic();
+            "password2" => {
+                let second = r.rest(0);
+                if second.chars().count() < 8 {
+                    return Err(Reply::err("weak_password", "второй пароль короче 8 символов"));
+                }
+                self.second_password = Some(second);
+                Reply::ok()
+            }
+            "create" | "create24" => {
+                let words = if r.cmd == "create24" { nxc_crypto::wallet_keys::new_mnemonic_24() } else { new_mnemonic() };
                 let w = self.save(&words, &r.rest(0))?;
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
@@ -188,11 +207,13 @@ impl App {
                 reply
             }
             "restore" => {
-                if r.args.len() < 13 {
-                    return Err(Reply::err("missing_arg", "нужны 12 слов и пароль"));
+                // 12 или 24 слова (J-117): 24 — если первые 24 слова сходятся по контрольной сумме.
+                let n = if r.args.len() >= 25 && Wallet::from_words(&self.p, &r.args[..24].join(" "), "", 0, 0).is_ok() { 24 } else { 12 };
+                if r.args.len() <= n {
+                    return Err(Reply::err("missing_arg", "нужны 12 или 24 слова и пароль"));
                 }
-                let words = r.args[..12].join(" ");
-                let w = self.save(&words, &r.rest(12))?;
+                let words = r.args[..n].join(" ");
+                let w = self.save(&words, &r.rest(n))?;
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
@@ -329,7 +350,7 @@ impl App {
                     Err(why) => return Err(Reply::err("rejected", &format!("узел не принял перевод: {why}"))),
                 }
             }
-            "node_register" | "node_exit" => {
+            "node_register" | "node_register_free" | "node_exit" => {
                 // Ключ узла — адрес этого кошелька (J-107); вписывать его не нужно. Старый вид
                 // `node_register <свой адрес> [выплаты]` тоже понимается.
                 let w = self.wallet()?;
@@ -342,13 +363,13 @@ impl App {
                 if args.first().is_some_and(|k| *k != node_key) {
                     return Err(Reply::err("not_own_key", "узел регистрируется только на адрес этого кошелька"));
                 }
-                let op = if r.cmd == "node_register" {
+                let op = if r.cmd != "node_exit" {
                     let payout = match args.as_slice() {
                         [] => w.public,
                         [_, p, ..] => *p,
                         _ => w.public,
                     };
-                    NodeOp::Register { node_key, payout }
+                    if r.cmd == "node_register_free" { NodeOp::RegisterFree { node_key, payout } } else { NodeOp::Register { node_key, payout } }
                 } else {
                     NodeOp::Exit { node_key }
                 };
@@ -365,6 +386,9 @@ impl App {
             "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
             "chat_send" | "chat_read" => self.chat(r)?,
             "mature_now" => self.mature_now()?,
+            // Для своего узла (J-120): лаунчер/окно передают это узлу командой `node_key`, по каналу
+            // между своими программами; человеку не показывается.
+            "node_secret" => Reply::ok().str("secret", &self.wallet()?.secret_hex()),
             other => return Err(Reply::err("unknown_cmd", &format!("нет команды {other}; список — help"))),
         })
     }
@@ -533,13 +557,14 @@ impl App {
     /// Раз в 30 с отмечать на узлах «автор в сети» для каждого своего предложения и сделки (J-091):
     /// пока отметки нет, чужие кошельки предложение не показывают и принять его не дают.
     fn start_presence(&mut self, w: &Wallet) {
+        self.chats.clear(); // открыт другой кошелёк — переписка прежнего не его
         if let Some(stop) = self.presence.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let Some(node) = self.node.clone() else { return };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.presence = Some(stop.clone());
-        let (p, socks, kp) = (self.p.clone(), self.socks.clone(), w.keypair().clone());
+        let (p, socks, kp, chat) = (self.p.clone(), self.socks.clone(), w.keypair().clone(), self.chat.clone());
         std::thread::spawn(move || {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(mut n) = NodeClient::connect(&p, &node, socks.as_deref())
@@ -547,6 +572,15 @@ impl App {
                 {
                     for (id, _) in list.iter().filter(|(_, o)| o.owner == kp.public()) {
                         let _ = n.sync_put(nxc_wallet::chat::presence_box(id), nxc_wallet::chat::presence_note(&kp, id, now_secs()));
+                    }
+                    // Ключ чата — для каждой своей сделки заранее: собеседник сможет писать, даже
+                    // если мы ещё не открывали чат или уже вышли (J-127). Повтор узел не пересылает.
+                    if let Some(secret) = &chat {
+                        let me = kp.public();
+                        let keys: Vec<_> = list.iter().filter(|(_, o)| o.owner == me || o.taker == Some(me)).map(|(id, _)| nxc_wallet::chat::key_note(&kp, id, secret, now_secs())).collect();
+                        if !keys.is_empty() && n.chat_put(&keys).is_ok() {
+                            let _ = n.account(&me, 0); // дождаться, пока узел дочитает, — потом закрыть связь
+                        }
                     }
                 }
                 for _ in 0..30 {
@@ -726,33 +760,37 @@ impl App {
             Some(_) => return Err(Reply::err("not_participant", "вы не участник этой сделки")),
             None => return Err(Reply::err("not_taken", "предложение ещё никто не принял")),
         };
-        n.sync_put(chat::key_box(&offer), chat::key_note(&kp, &offer, &secret)).map_err(off)?;
-        let (_, keys) = n.sync_get(chat::key_box(&offer)).map_err(off)?;
-        let peer_key = chat::find_key(&keys, &offer, &peer);
-        let history = self.chats.entry(offer).or_default();
-        if let Some(pk) = peer_key {
-            let (_, msgs) = n.sync_get(chat::msg_box(&offer, &peer)).map_err(off)?;
-            for m in msgs {
-                if let Some((id, text)) = chat::open(&secret, &pk, &offer, &m)
-                    && !history.iter().any(|(_, x, _)| *x == id)
-                {
-                    history.push((false, id, text));
-                }
-            }
-        }
+        n.chat_put(&[chat::key_note(&kp, &offer, &secret, now_secs())]).map_err(off)?;
+        let mut notes = chat::verified(&n.chat_get(offer).map_err(off)?, &offer);
+        let peer_key = chat::find_key(&notes, &peer);
         if r.cmd == "chat_send" {
             let text = r.rest(1);
-            let pk = peer_key.ok_or_else(|| Reply::err("peer_offline", "второй участник ещё не открывал чат — попробуйте позже"))?;
-            if text.len() > 400 {
-                return Err(Reply::err("too_long", "сообщение длиннее 400 байт"));
+            let pk = peer_key.ok_or_else(|| Reply::err("peer_offline", "второй участник ещё не заходил в кошелёк после начала сделки — попробуйте позже"))?;
+            if text.is_empty() || text.len() > chat::MAX_TEXT {
+                return Err(Reply::err("too_long", "сообщение — от 1 до 400 байт"));
             }
-            let sealed = chat::seal(&secret, &pk, &offer, &text);
-            let id: [u8; 12] = sealed[..12].try_into().expect("12 байт");
-            n.sync_put(chat::msg_box(&offer, &me), sealed).map_err(off)?;
-            history.push((true, id, text));
+            let note = chat::seal(&kp, &secret, &pk, &offer, now_secs(), &text);
+            n.chat_put(std::slice::from_ref(&note)).map_err(off)?;
+            notes = chat::verified(&n.chat_get(offer).map_err(off)?, &offer);
+            if !notes.contains(&note) {
+                return Err(Reply::err("not_stored", &format!("узел не принял сообщение: не больше {} в минуту; проверьте и часы компьютера", self.p.chat_per_minute)));
+            }
         }
-        let items: Vec<String> = history.iter().map(|(mine, _, t)| format!("{{\"from\":{},\"text\":{}}}", esc(if *mine { "me" } else { "peer" }), esc(t))).collect();
-        Ok(Reply::ok().bool("peer_online", peer_key.is_some()).raw("messages", format!("[{}]", items.join(","))))
+        // Своё и чужое — с узла: переписка цела и после перезапуска кошелька. Уже прочитанное
+        // остаётся в памяти, даже если на узлах срок вышел.
+        let history = self.chats.entry(offer).or_default();
+        for m in notes.iter().filter(|m| m.kind == nxc_p2p::chat::MESSAGE && (m.from == me || m.from == peer)) {
+            let mine = m.from == me;
+            if let Some((id, text)) = peer_key.and_then(|pk| chat::open(&secret, &pk, m, mine))
+                && !history.iter().any(|(_, x, _, _)| *x == id)
+            {
+                history.push((m.time, id, mine, text));
+            }
+        }
+        history.sort_by_key(|(t, ..)| *t);
+        let bytes: u64 = notes.iter().filter(|m| m.kind == nxc_p2p::chat::MESSAGE && m.from == me).map(|m| m.data.len() as u64).sum();
+        let items: Vec<String> = history.iter().map(|(time, _, mine, t)| format!("{{\"from\":{},\"text\":{},\"time\":{time}}}", esc(if *mine { "me" } else { "peer" }), esc(t))).collect();
+        Ok(Reply::ok().bool("peer_online", peer_key.is_some()).num("my_bytes", bytes).num("keep_secs", self.p.chat_ttl(bytes)).raw("messages", format!("[{}]", items.join(","))))
     }
 
     fn import(&mut self, r: &Request) -> Result<Reply, Reply> {
@@ -777,7 +815,7 @@ impl App {
 
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None };
+    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None };
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

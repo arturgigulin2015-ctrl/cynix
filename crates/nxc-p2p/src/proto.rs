@@ -7,8 +7,9 @@ use std::io::{self, Read, Write};
 use nxc_crypto::Hash;
 
 /// Версия протокола; узлы с другой старшей версией не разговаривают.
-/// 6 — обмен адресами пиров (J-116); узлы версии 5 с 6 не соединяются.
-pub const PROTOCOL: u32 = 6;
+/// 6 — обмен адресами пиров (J-116); 7 — новый ключ сообщений чата (J-125, J-126);
+/// 8 — чат сделки отдельными сообщениями, хранится днями (J-127).
+pub const PROTOCOL: u32 = 8;
 /// Адресов в одном ответе `Addrs` не больше.
 pub const MAX_ADDRS: usize = 200;
 /// Хешей в локаторе не больше: 10 подряд + удвоение шага покрывают любую цепь.
@@ -64,6 +65,26 @@ pub enum Msg {
     /// Пришли известные тебе адреса узлов; ответ — `Addrs` (не больше `MAX_ADDRS`).
     GetAddrs,
     Addrs(Vec<String>),
+    /// Чат сделки (J-127): новые записки (`chat::Note`) — от кошелька узлу и между узлами.
+    ChatPut(Vec<Vec<u8>>),
+    /// Все записки сделки; ответ — `Chat`.
+    ChatGet { offer: Hash },
+    Chat(Vec<Vec<u8>>),
+}
+
+/// Список кусков: длина u16 и байты.
+fn join(items: &[Vec<u8>]) -> Vec<u8> {
+    items.iter().flat_map(|x| [&(x.len() as u16).to_le_bytes()[..], x].concat()).collect()
+}
+
+fn split(b: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let (mut items, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let n = usize::from(u16::from_le_bytes(b.get(i..i + 2).ok_or_else(|| bad("короткое сообщение"))?.try_into().expect("2 байта")));
+        items.push(b.get(i + 2..i + 2 + n).ok_or_else(|| bad("короткое сообщение"))?.to_vec());
+        i += 2 + n;
+    }
+    Ok(items)
 }
 
 fn hashes(b: &[u8]) -> Vec<Hash> {
@@ -120,6 +141,9 @@ impl Msg {
                 (17, b)
             }
             Self::Listen { port, id } => (20, [&port.to_le_bytes()[..], &id.to_le_bytes()].concat()),
+            Self::ChatPut(items) => (23, join(items)),
+            Self::ChatGet { offer } => (24, offer.to_vec()),
+            Self::Chat(items) => (25, join(items)),
             Self::GetAddrs => (21, Vec::new()),
             Self::Addrs(list) => {
                 let mut b = Vec::new();
@@ -215,6 +239,9 @@ impl Msg {
                 Self::History(items)
             }
             20 if b.len() == 10 => Self::Listen { port: u16::from_le_bytes([b[0], b[1]]), id: u64_at(&b, 2)? },
+            23 => Self::ChatPut(split(&b)?),
+            24 if b.len() == 32 => Self::ChatGet { offer: b[..].try_into().expect("32 байта") },
+            25 => Self::Chat(split(&b)?),
             21 if b.is_empty() => Self::GetAddrs,
             22 => {
                 let mut list = Vec::new();
@@ -315,6 +342,9 @@ mod tests {
             Msg::Template { seed: [8; 32], block: vec![1, 2] },
             Msg::SyncPut { mailbox: [9; 32], data: vec![1, 2, 3] },
             Msg::SyncGet { mailbox: [9; 32] },
+            Msg::ChatPut(vec![vec![1, 2], vec![]]),
+            Msg::ChatGet { offer: [4; 32] },
+            Msg::Chat(vec![vec![7; 300]]),
             Msg::GetOffers,
             Msg::Listen { port: 9333, id: 77 },
             Msg::GetAddrs,

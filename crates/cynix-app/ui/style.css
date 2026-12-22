@@ -193,3 +193,28 @@ body.grabbing,body.grabbing *{cursor:grabbing!important}
 .mkeep.on{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
 .mrate.bad{color:var(--bad)}.mrate.ac{color:var(--ac)}
 .khint{display:flex;gap:8px;align-items:flex-start;background:var(--acbg);color:var(--tx);border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:6px}.khint .ic{color:var(--ac);flex:none;margin-top:1px}
+
+/* ---- J-117: показать пароль, второй пароль, 12/24 слова ---- */
+.pwbox{position:relative}.pwbox .inp{padding-right:38px}
+.eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;color:var(--mu);cursor:pointer;padding:4px;display:flex;border-radius:6px}.eye:hover{color:var(--tx)}
+.chk{display:flex;align-items:center;gap:8px;margin:10px 0 8px;font-size:13px;cursor:pointer}.chk input{accent-color:var(--ac)}
+.tabs.seg{display:flex}.tabs.seg span{flex:1;text-align:center;border:1px solid var(--line)}
+.words{grid-template-columns:repeat(3,1fr)}
+
+/* ---- J-119: бесплатный узел или с залогом ---- */
+.kinds{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 2px}
+.kind{border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;transition:.2s}
+.kind:hover{border-color:var(--mu)}.kind.on{border-color:var(--ac);background:var(--acbg)}
+.kt{display:flex;align-items:center;gap:6px;font-weight:600}.kind.on .kt{color:var(--ac)}
+.kv{font-size:18px;font-weight:600;margin:6px 0 4px}
+
+/* ---- J-121: состояние своего узла ---- */
+.kline{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:10px;border:1px solid var(--line);margin-bottom:6px;font-size:13px}
+.kline .ic{flex:none;margin-top:1px;color:var(--mu)}
+.kline.ok{border-color:color-mix(in srgb,var(--ok) 45%,transparent)}.kline.ok .ic{color:var(--ok)}
+.kline.wait{border-color:var(--ac);background:var(--acbg)}.kline.wait .ic{color:var(--ac)}
+.kline.off{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}.kline.off .ic{color:var(--bad)}
+/* переключатель вкл/выкл */
+.sw{width:46px;height:26px;border-radius:13px;background:var(--line);position:relative;cursor:pointer;transition:background .25s;flex:none}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .25s;box-shadow:0 1px 3px #0004}
+.sw.go{background:var(--ac)}.sw.go::after{transform:translateX(20px)}

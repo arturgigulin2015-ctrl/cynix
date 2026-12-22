@@ -25,6 +25,7 @@ const OFFER_OPEN: u8 = 5;
 const OFFER_CANCEL: u8 = 6;
 const OFFER_TAKE: u8 = 7;
 const DEAL_DONE: u8 = 8;
+const NODE_REGISTER_FREE: u8 = 9;
 /// Путь Меркла в ответе узла: не длиннее (2^32 транзакций хватит с запасом).
 pub const MAX_PROOF_PATH: usize = 32;
 
@@ -44,6 +45,8 @@ pub struct Transfer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeOp {
     Register { node_key: PublicKey, payout: PublicKey },
+    /// Бесплатный узел (J-118): без залога, выплаты — из малой доли пула узлов.
+    RegisterFree { node_key: PublicKey, payout: PublicKey },
     Exit { node_key: PublicKey },
     /// Ответ на проверку хранения эпохи `epoch`: транзакция из блока вызова, число
     /// транзакций в нём и путь Меркла до его `tx_root`.
@@ -75,6 +78,7 @@ impl NodeTx {
         let mut b = self.chain_id.to_le_bytes().to_vec();
         b.push(match self.op {
             NodeOp::Register { .. } => NODE_REGISTER,
+            NodeOp::RegisterFree { .. } => NODE_REGISTER_FREE,
             NodeOp::Exit { .. } => NODE_EXIT,
             NodeOp::Proof { .. } => NODE_PROOF,
             NodeOp::OfferOpen { .. } => OFFER_OPEN,
@@ -86,7 +90,7 @@ impl NodeTx {
         b.extend_from_slice(&self.nonce.to_le_bytes());
         b.extend_from_slice(&self.fee.to_le_bytes());
         match &self.op {
-            NodeOp::Register { node_key, payout } => {
+            NodeOp::Register { node_key, payout } | NodeOp::RegisterFree { node_key, payout } => {
                 b.extend_from_slice(node_key);
                 b.extend_from_slice(payout);
             }
@@ -253,10 +257,11 @@ impl Tx {
                 let memo = r.take(len)?.to_vec();
                 Self::Transfer(Transfer { chain_id, from, nonce, fee, to, amount, memo, signature: r.array()? })
             }
-            kind @ (NODE_REGISTER | NODE_EXIT | NODE_PROOF | OFFER_OPEN | OFFER_CANCEL | OFFER_TAKE | DEAL_DONE) => {
+            kind @ (NODE_REGISTER | NODE_REGISTER_FREE | NODE_EXIT | NODE_PROOF | OFFER_OPEN | OFFER_CANCEL | OFFER_TAKE | DEAL_DONE) => {
                 let (from, nonce, fee) = (r.array()?, r.u64()?, r.u64()?);
                 let op = match kind {
                     NODE_REGISTER => NodeOp::Register { node_key: r.array()?, payout: r.array()? },
+                    NODE_REGISTER_FREE => NodeOp::RegisterFree { node_key: r.array()?, payout: r.array()? },
                     NODE_EXIT => NodeOp::Exit { node_key: r.array()? },
                     OFFER_OPEN => {
                         let (kind, amount) = (r.byte()?, r.u64()?);
@@ -390,8 +395,8 @@ mod tests {
         assert_eq!(Tx::decode(&long, 256), Err(DecodeError::TrailingBytes));
         assert_eq!(Tx::decode(&transfer(257).encode(), 256), Err(DecodeError::MemoTooLong(257)));
         let mut unknown = b;
-        unknown[4] = 9;
-        assert_eq!(Tx::decode(&unknown, 256), Err(DecodeError::UnknownType(9)));
+        unknown[4] = 99;
+        assert_eq!(Tx::decode(&unknown, 256), Err(DecodeError::UnknownType(99)));
     }
 
     #[test]
@@ -399,6 +404,7 @@ mod tests {
         let k = Keypair::from_secret(&[3; 32]);
         for op in [
             NodeOp::Register { node_key: [1; 32], payout: [2; 32] },
+            NodeOp::RegisterFree { node_key: [1; 32], payout: [2; 32] },
             NodeOp::Exit { node_key: [1; 32] },
             NodeOp::Proof { epoch: 7, tx_count: 9, tx: vec![5; 40], path: vec![[6; 32]; 4] },
             NodeOp::OfferOpen { kind: 1, amount: 5, text: "продаю".as_bytes().to_vec() },

@@ -130,7 +130,26 @@ const S = {
 function setTheme(t) { document.body.classList.remove('dark', 'light'); document.body.classList.add(t); localStorage.setItem('theme', t); }
 setTheme(localStorage.getItem('theme') || 'dark');
 // ---------- вход ----------
-function lockBox(html) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}</div>`; }
+function lockBox(html) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}</div>`; addEyes($('lock')); }
+/** Кнопка «показать пароль» у каждого поля пароля (J-117, как `--show-passwords` у кошелька). */
+function addEyes(root) {
+    root.querySelectorAll('input[type=password]').forEach(inp => {
+        if (inp.parentElement?.classList.contains('pwbox'))
+            return;
+        const box = document.createElement('div');
+        box.className = 'pwbox';
+        inp.replaceWith(box);
+        box.appendChild(inp);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'eye';
+        b.tabIndex = -1;
+        b.title = t('SHOW_PASSWORD');
+        b.innerHTML = ic('eye', 16);
+        b.onclick = () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.innerHTML = ic(show ? 'eyeoff' : 'eye', 16); b.title = t(show ? 'HIDE_PASSWORD' : 'SHOW_PASSWORD'); inp.focus(); };
+        box.appendChild(b);
+    });
+}
 function walletErr(r) {
     const m = { bad_password: 'ERR_BAD_PASSWORD', weak_password: 'ERR_WEAK_PASSWORD', file_exists: 'ERR_FILE_EXISTS',
         bad_words: 'ERR_BAD_WORDS', no_file: 'ERR_NO_FILE', node_offline: 'ERR_NODE_OFFLINE' };
@@ -172,6 +191,8 @@ function showPassword(error = '') {
         const r = await call('wallet', `unlock ${p}`);
         if (r.ok)
             return entered(r.address, false);
+        if (r.error === 'second_password')
+            return showSecondPassword();
         $('go').disabled = false;
         $('err').textContent = walletErr(r);
         shake($('box'));
@@ -183,13 +204,38 @@ function showPassword(error = '') {
     $('forgot').onclick = () => showRestore();
     $('pass').focus();
 }
+/** Кошелёк, которому нужны оба пароля (J-109): после первого — второй (`unlock2`). */
+function showSecondPassword() {
+    lockBox(`<div style="font-weight:500;margin-bottom:6px">${t('SECOND_PASSWORD')}</div>
+   <div class="mu sm" style="margin-bottom:10px">${t('SECOND_PASSWORD_HINT')}</div>
+   <input class="inp" id="pass2" type="password" placeholder="${t('SECOND_PASSWORD')}">
+   <div class="err" id="err"></div>
+   <button class="btn" style="width:100%" id="go">${t('LOGIN')}</button>
+   <div style="margin-top:12px"><span class="lk" id="back">${t('BACK')}</span></div>`);
+    const go = async () => {
+        const p = $('pass2').value;
+        if (!p)
+            return;
+        $('go').disabled = true;
+        const r = await call('wallet', `unlock2 ${p}`);
+        if (r.ok)
+            return entered(r.address, false);
+        // Неверен первый или второй — начать с первого заново.
+        showPassword(r.error === 'bad_password' ? t('ERR_BAD_PASSWORDS') : walletErr(r));
+    };
+    $('go').onclick = go;
+    $('pass2').onkeydown = e => { if (e.key === 'Enter')
+        go(); };
+    $('back').onclick = () => showPassword();
+    $('pass2').focus();
+}
 function showList() {
     const rows = S.wallets.filter(w => w.exists !== false && w.exists !== 'false').map((w, i) => `<div class="wr" data-i="${i}">${avatar(w.name, w.address, 32)}<div><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu sm">${esc(short(w.address))}</div></div></div>`).join('');
     lockBox(`<div style="font-weight:500;margin-bottom:10px">${t('WALLETS_ON_DEVICE')}</div>
    ${rows || `<div class="mu sm" style="margin-bottom:8px">${t('NO_WALLETS')}</div>`}
    <div style="border-top:1px solid var(--line);margin:10px 0"></div>
    <div class="wr" id="new"><span class="ac">＋</span>${t('CREATE_NEW')}</div>
-   <div class="wr" id="rest"><span class="ac">⚿</span>${t('RESTORE_12')}</div>
+   <div class="wr" id="rest"><span class="ac">⚿</span>${t('RESTORE_WORDS')}</div>
    <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`);
     document.querySelectorAll('#box .wr[data-i]').forEach(el => el.onclick = () => openPath(S.wallets[Number(el.dataset.i)].path));
     $('new').onclick = showCreate;
@@ -225,11 +271,16 @@ function newWalletForm(title, extra, button, onGo) {
    <input class="inp" id="name" placeholder="${t('NAME_PLACEHOLDER')}"><div style="height:8px"></div>
    <input class="inp" id="p1" type="password" placeholder="${t('PASSWORD_MIN8')}"><div style="height:8px"></div>
    <input class="inp" id="p2" type="password" placeholder="${t('PASSWORD_AGAIN')}">
+   <label class="chk"><input type="checkbox" id="two"> ${t('TWO_PASSWORDS')}</label>
+   <div id="twobox" style="display:none"><div class="mu sm" style="margin-bottom:6px">${t('TWO_PASSWORDS_HINT')}</div>
+    <input class="inp" id="q1" type="password" placeholder="${t('SECOND_PASSWORD')}"><div style="height:8px"></div>
+    <input class="inp" id="q2" type="password" placeholder="${t('SECOND_PASSWORD_AGAIN')}"></div>
    <div class="mu sm" style="margin-top:10px">${t('FILE_SAVED_TO', esc(S.info.dir))}</div>
    <div class="err" id="err"></div>
    <button class="btn" style="width:100%" id="go">${button}</button>
    <div style="margin-top:12px"><span class="lk" id="back">${t('BACK')}</span></div>`);
     $('back').onclick = showList;
+    $('two').onchange = () => { $('twobox').style.display = $('two').checked ? '' : 'none'; };
     $('go').onclick = () => {
         const name = $('name').value.trim(), p1 = $('p1').value, p2 = $('p2').value;
         if ([...p1].length < 8) {
@@ -240,8 +291,38 @@ function newWalletForm(title, extra, button, onGo) {
             $('err').textContent = t('ERR_PASSWORDS_DIFFER');
             return shake($('box'));
         }
+        secondPass = '';
+        if ($('two').checked) {
+            const q1 = $('q1').value, q2 = $('q2').value;
+            if ([...q1].length < 8) {
+                $('err').textContent = t('ERR_WEAK_PASSWORD');
+                return shake($('box'));
+            }
+            if (q1 !== q2) {
+                $('err').textContent = t('ERR_PASSWORDS_DIFFER');
+                return shake($('box'));
+            }
+            if (q1 === p1) {
+                $('err').textContent = t('ERR_SAME_PASSWORDS');
+                return shake($('box'));
+            }
+            secondPass = q1;
+        }
         onGo(name, p1);
     };
+}
+/** Второй пароль из формы (пусто — один пароль). Уходит кошельку командой `password2` перед созданием. */
+let secondPass = '';
+async function sendSecond() {
+    if (!secondPass)
+        return true;
+    const r = await call('wallet', `password2 ${secondPass}`);
+    secondPass = '';
+    if (!r.ok) {
+        $('err').textContent = walletErr(r);
+        return false;
+    }
+    return true;
 }
 async function prepareFile(name) {
     const st = JSON.parse(await invoke('wallet_open', { path: fileName(name) }));
@@ -258,13 +339,16 @@ async function prepareFile(name) {
     return true;
 }
 function showCreate() {
-    newWalletForm(t('NEW_WALLET'), '', t('CREATE'), async (name, pass) => {
+    const choose = `<div class="tabs seg" id="wcount"><span class="on" data-n="12">${t('WORDS_12')}</span><span data-n="24">${t('WORDS_24')}</span></div>
+    <div class="mu sm" style="margin:6px 0 10px">${t('WORDS_COUNT_HINT')}</div>`;
+    newWalletForm(t('NEW_WALLET'), choose, t('CREATE'), async (name, pass) => {
         $('go').disabled = true;
-        if (!await prepareFile(name)) {
+        if (!await prepareFile(name) || !await sendSecond()) {
             $('go').disabled = false;
             return;
         }
-        const r = await call('wallet', `create ${pass}`);
+        const n24 = document.querySelector('#wcount .on')?.getAttribute('data-n') === '24';
+        const r = await call('wallet', `${n24 ? 'create24' : 'create'} ${pass}`);
         if (!r.ok) {
             $('err').textContent = walletErr(r);
             $('go').disabled = false;
@@ -272,15 +356,16 @@ function showCreate() {
         }
         showWords(String(r.words).split(' '), name, r.address);
     });
+    document.querySelectorAll('#wcount span').forEach(el => el.onclick = () => document.querySelectorAll('#wcount span').forEach(x => x.classList.toggle('on', x === el)));
 }
 function showWords(words, name, address) {
-    lockBox(`<div style="font-weight:500"><span class="ac">⚠</span> ${t('WRITE_WORDS')}</div>
+    lockBox(`<div style="font-weight:500"><span class="ac">⚠</span> ${t('WRITE_WORDS', words.length)}</div>
    <div class="mu sm" style="margin-top:4px">${t('WORDS_WARNING')}</div>
    <div class="words">${words.map((w, i) => `<div><b>${i + 1}</b>${esc(w)}</div>`).join('')}</div>
    <button class="btn" style="width:100%" id="go">${t('WORDS_DONE')}</button>`);
     $('box').style.width = '380px';
     $('go').onclick = () => {
-        const k = Math.floor(Math.random() * 12);
+        const k = Math.floor(Math.random() * words.length);
         lockBox(`<div style="font-weight:500;margin-bottom:6px">${t('CHECK')}</div>
      <div class="mu sm" style="margin-bottom:10px">${t('ENTER_WORD_N', k + 1)}</div>
      <input class="inp" id="w" placeholder="${t('WORD_N', k + 1)}"><div class="err" id="err"></div>
@@ -302,14 +387,14 @@ function showWords(words, name, address) {
     };
 }
 function showRestore() {
-    newWalletForm(t('RESTORE_12'), `<textarea class="inp" id="words" rows="3" placeholder="${t('WORDS_PLACEHOLDER')}"></textarea><div style="height:8px"></div>`, t('RESTORE'), async (name, pass) => {
+    newWalletForm(t('RESTORE_WORDS'), `<textarea class="inp" id="words" rows="3" placeholder="${t('WORDS_PLACEHOLDER')}"></textarea><div style="height:8px"></div>`, t('RESTORE'), async (name, pass) => {
         const words = $('words').value.trim().toLowerCase().split(/\s+/);
-        if (words.length !== 12) {
+        if (words.length !== 12 && words.length !== 24) {
             $('err').textContent = t('ERR_NEED_12');
             return shake($('box'));
         }
         $('go').disabled = true;
-        if (!await prepareFile(name)) {
+        if (!await prepareFile(name) || !await sendSecond()) {
             $('go').disabled = false;
             return;
         }
@@ -338,6 +423,8 @@ async function entered(address, fresh, name = '') {
     renderWho();
     go('wallet');
     poll();
+    nodeAutostart();
+    call('node', `watch ${S.address}`);
     if (fresh)
         toast(t('WALLET_SAVED'));
 }
@@ -369,6 +456,8 @@ const I = {
     minus: '<path d="M6 12h12"/>',
     mini: '<rect x="3" y="4" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor"/>',
     expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    eyeoff: '<path d="M3 3l18 18M10.6 5.1A9.8 9.8 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7c1.8 0 3.4-.5 4.8-1.3M9.9 9.9a3 3 0 004.2 4.2"/>',
     bolt: '<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>', swap: '<path d="M7 7h12l-3-3M17 17H5l3 3"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
     pen: '<path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/>', plus: '<path d="M12 5v14M5 12h14"/>', out: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
 };
@@ -554,10 +643,10 @@ function pageWallet() {
 // ---------- история ----------
 const KIND = {
     in: ['down', 'ok', 'K_IN'], out: ['up', 'tx', 'K_OUT'], self: ['swap', 'mu', 'K_SELF'], reward: ['pick', 'ac', 'K_REWARD'],
-    node_register: ['shield', 'ac', 'K_NODE_REGISTER'], node_exit: ['shield', 'mu', 'K_NODE_EXIT'], node_proof: ['shield', 'mu', 'K_NODE_PROOF'],
+    node_register: ['shield', 'ac', 'K_NODE_REGISTER'], node_register_free: ['net', 'ac', 'K_NODE_REGISTER_FREE'], node_exit: ['shield', 'mu', 'K_NODE_EXIT'], node_proof: ['shield', 'mu', 'K_NODE_PROOF'],
     offer_open: ['store', 'ac', 'K_OFFER_OPEN'], offer_cancel: ['store', 'mu', 'K_OFFER_CANCEL'], offer_take: ['store', 'ac', 'K_OFFER_TAKE'], deal_done: ['store', 'ok', 'K_DEAL_DONE'],
 };
-const GROUP = { in: 'in', out: 'out', self: 'out', reward: 'reward', node_register: 'node', node_exit: 'node', node_proof: 'node', offer_open: 'market', offer_cancel: 'market', offer_take: 'market', deal_done: 'market' };
+const GROUP = { in: 'in', out: 'out', self: 'out', reward: 'reward', node_register: 'node', node_register_free: 'node', node_exit: 'node', node_proof: 'node', offer_open: 'market', offer_cancel: 'market', offer_take: 'market', deal_done: 'market' };
 function dayName(ts) {
     if (!ts)
         return t('PENDING_GROUP');
@@ -888,7 +977,8 @@ function pageMining() {
    </div>
    <div class="card"><div class="ctitle"><b>${t('MINE_CORES')}</b><b class="badge" id="tn">${t('MINE_CORES_N', n, max)}</b></div>
     <input type="range" id="thr" min="1" max="${max}" value="${n}">
-    <div class="mu sm">${t('MINE_CORES_HINT')}</div></div>
+    <div class="mu sm">${t('MINE_CORES_HINT')}</div>
+    <div class="lbl">${t('MINE_REWARD_TO')}</div><input class="inp mono" id="mto" placeholder="${t('MINE_REWARD_HINT')}" value="${esc(localStorage.getItem('mine_to:' + S.address) || '')}"></div>
    <div class="tiles">
     <div class="card tile"><div class="mu sm">${t('MINE_SPEED')}</div><div class="tv" id="mrate">—</div><div id="msp"></div></div>
     <div class="card tile"><div class="mu sm">${t('MINE_FOUND')}</div><div class="tv" id="mfound">0</div><div class="mu sm">${t('MINE_FOUND_HINT')}</div></div>
@@ -897,6 +987,16 @@ function pageMining() {
    </div>
    <div class="card mu sm">${t('MINE_ABOUT')}</div>`;
     $('pw').onclick = toggleMining;
+    // Адрес награды (J-116: майнер принимает любой) — запоминается для этого кошелька; изменили во время майнинга — перезапуск.
+    $('mto').onchange = () => {
+        const v = $('mto').value.trim().toUpperCase();
+        if (v)
+            localStorage.setItem('mine_to:' + S.address, v);
+        else
+            localStorage.removeItem('mine_to:' + S.address);
+        if (isOn(S.miner))
+            restartMining();
+    };
     $('tomini').onclick = () => setMini(true);
     const thr = $('thr');
     thr.oninput = () => { $('tn').textContent = t('MINE_CORES_N', thr.value, max); };
@@ -905,7 +1005,7 @@ function pageMining() {
         localStorage.setItem('mine_threads', thr.value);
         clearTimeout(threadTimer);
         if (isOn(S.miner))
-            threadTimer = window.setTimeout(async () => { await call('miner', 'stop'); await call('miner', `start ${S.address} ${thr.value}`); refreshMining(); }, 300);
+            threadTimer = window.setTimeout(restartMining, 300);
     };
     drawMining();
     clearInterval(mineTimer);
@@ -913,6 +1013,15 @@ function pageMining() {
         return clearInterval(mineTimer); refreshMining(); }, 2000);
     clearInterval(upTimer);
     upTimer = window.setInterval(tickUptime, 250);
+}
+/** Куда идёт награда майнинга: заданный адрес или этот кошелёк. */
+function mineTo() { return localStorage.getItem('mine_to:' + S.address) || S.address; }
+async function restartMining() {
+    await call('miner', 'stop');
+    const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
+    if (!r.ok)
+        toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.text || t('ERR_GENERIC'));
+    refreshMining();
 }
 async function toggleMining() {
     const b = document.getElementById('pw');
@@ -924,9 +1033,9 @@ async function toggleMining() {
         rates = [];
     }
     else {
-        const r = await call('miner', `start ${S.address} ${mineThreads()}`);
+        const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
         if (!r.ok)
-            toast(r.text || t('ERR_GENERIC'));
+            toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.text || t('ERR_GENERIC'));
         else {
             localStorage.setItem('mine_addr', S.address);
             toast(t('MINE_STARTED'));
@@ -967,7 +1076,8 @@ function drawMining() {
     el.classList.toggle('on', on);
     $('mst').textContent = on ? t('MINE_ON') : t('MINE_OFF');
     const other = on && localStorage.getItem('mine_addr') && localStorage.getItem('mine_addr') !== S.address;
-    $('msub').textContent = on ? (other ? t('MINE_OTHER_WALLET') : t('MINE_TO_WALLET', S.name)) : t('MINE_OFF_HINT');
+    const to = mineTo();
+    $('msub').textContent = on ? (other ? t('MINE_OTHER_WALLET') : to !== S.address ? t('MINE_TO_ADDRESS', short(to)) : t('MINE_TO_WALLET', S.name)) : t('MINE_OFF_HINT');
     $('merr').textContent = on && m.error ? t('MINE_NODE_LOST', m.error) : '';
     $('mrate').textContent = on ? t('HASHRATE', Number(m.hashrate || 0).toLocaleString(lang())) : '—';
     $('msp').innerHTML = on ? spark() : '';
@@ -1036,7 +1146,7 @@ function tickNodeUp() { for (const id of ['nup', 'mnup']) {
         el.textContent = nUpAt ? uptime(nUpNow()) : '—';
 } }
 async function refreshNode() {
-    const [st, ns, me, pe] = await Promise.all([call('node', 'status'), call('node', 'nodes'), call('node', 'node_status'), call('node', 'peers')]);
+    const [st, ns, me, pe] = await Promise.all([call('node', 'status'), call('node', 'nodes'), call('node', S.address ? `node_status ${S.address}` : 'node_status'), call('node', 'peers')]);
     S.node = st;
     nodeInfo = ns;
     nodeMine = me;
@@ -1048,8 +1158,10 @@ async function refreshNode() {
             nUpAt = performance.now();
         }
     }
-    if (S.page === 'node')
+    if (S.page === 'node') {
         drawNode();
+        updateKeeper();
+    }
     if (MINI === 'node')
         drawMiniNode();
     renderBar();
@@ -1103,38 +1215,111 @@ function drawNode() {
     $('npl').innerHTML = nodePeers.length ? nodePeers.map(p => `<div class="row"><span class="mono">${esc(p.addr)}</span><span class="mu sm">${t('BLOCK_N', esc(p.height))}${p.checked === true || p.checked === 'true' ? ` · <span class="ok">${t('NODE_PEER_CHECKED')}</span>` : ''}</span></div>`).join('') : `<div class="mu sm">${t('NODE_NO_PEERS')}</div>`;
     tickNodeUp();
 }
-/** «Держатель сети»: что это, залог, регистрация и снятие. Узел регистрируется только на адрес
- * этого кошелька (J-107) — ключ вписывать не нужно. Окно только шлёт команды кошельку. */
+/** «Держатель сети»: бесплатно или с залогом (J-118), регистрация и снятие. Узел регистрируется
+ * только на адрес этого кошелька (J-107). Доли пула и залог присылает узел — окно их не считает. */
+let keeperKind = 'free';
+const yes = (v) => v === true || v === 'true';
+/** Своё состояние узла словами (J-120): не оформлен / оформляется / оформлен — с какого блока / работает / выключен. */
+function keeperState() {
+    const me = nodeMine, kind = t(yes(me.free) ? 'KEEPER_KIND_FREE' : 'KEEPER_KIND_BOND');
+    if (!yes(me.registered))
+        return yes(me.pending) ? { cls: 'wait', text: t('KEEPER_PENDING') } : { cls: '', text: t('KEEPER_NOT_REGISTERED_YET') };
+    const h = Number(me.height) || 0, from = Number(me.eligible_from) || 0, on = yes(me.has_key);
+    if (h + 1 < from) {
+        const secs = (from - h) * Math.max(1, Number(me.block_time_secs) || 0);
+        return { cls: on ? 'wait' : 'off', text: t('KEEPER_WAIT_FROM', kind, from, Math.floor(secs / 3600), Math.floor(secs % 3600 / 60)) + ' ' + t(on ? 'KEEPER_IS_ON' : 'KEEPER_TURN_ON') };
+    }
+    if (!on)
+        return { cls: 'off', text: t('KEEPER_OFF', kind) };
+    return { cls: 'ok', text: t('KEEPER_WORKING', kind, t(yes(me.proved_this_epoch) ? 'KEEPER_PROVED_TODAY' : 'KEEPER_WAITS_CHECK'), me.missed ?? 0) };
+}
 function drawKeeper() {
     const k = document.getElementById('keeper');
     if (!k)
         return;
-    const me = nodeMine;
-    // Подробности знает только узел, запущенный с ключом этого кошелька (`--node-key`).
-    const mine = me.has_key && String(me.node_key).toUpperCase() === S.address;
-    const reg = mine && (me.registered === true || me.registered === 'true');
-    const bond = nodeInfo.ok ? `${amt(nodeInfo.bond_nxc)} <small>NXC</small>` : '…';
-    const days = nodeInfo.ok ? t('NODE_EPOCH_BLOCKS', nodeInfo.epoch_blocks) : '';
+    const me = nodeMine, ni = nodeInfo;
+    keeperSig = [me.registered, me.pending, me.has_key, me.free].join();
+    const reg = yes(me.registered), pending = yes(me.pending), isFree = yes(me.free);
+    const bond = ni.ok ? `${amt(ni.bond_nxc)} <small>NXC</small>` : '…';
+    const days = ni.ok ? t('NODE_EPOCH_BLOCKS', ni.epoch_blocks) : '';
+    const st = keeperState();
+    const sw = (id, on, label, hint) => `<div class="row"><div><div>${label}</div><div class="mu sm">${hint}</div></div><div class="sw${on ? ' go' : ''}" id="${id}"></div></div>`;
     k.innerHTML = `<div class="ctitle"><div class="h">${ic('shield')}${t('WAY_NODE')}</div></div>
-   <div class="mu" style="margin-bottom:10px">${t('KEEPER_ABOUT')}</div>
-   ${reg ? `<div class="kstate ok">${ic('shield', 16)} ${t('KEEPER_REGISTERED')}</div>
-     <div class="row"><span>${t('KEEPER_BOND')}</span><b>${amt(me.bond_nxc)} <small>NXC</small></b></div>
-     <div class="row"><span>${t('KEEPER_PROVED')}</span><b>${me.proved_this_epoch === true || me.proved_this_epoch === 'true' ? t('YES') : t('NOT_YET')}</b></div>
-     <div class="row"><span>${t('KEEPER_MISSED')}</span><b>${esc(me.missed ?? 0)}</b></div>
-     <div class="row"><span>${t('KEEPER_PAYOUT')}</span><b class="mono sm">${esc(short(String(me.payout || '')))}</b></div>` : ''}
+   <div class="kline ${st.cls}">${ic('shield', 16)}<span>${esc(st.text)}</span></div>
+   ${reg ? `${sw('kon', yes(me.has_key), t('KEEPER_MY_NODE'), t('KEEPER_MY_NODE_HINT'))}
+     ${sw('kauto', keeperAuto, t('KEEPER_AUTO'), t('KEEPER_AUTO_HINT'))}
+     ${isFree ? '' : `<div class="row"><span>${t('KEEPER_BOND')}</span><b>${amt(me.bond_nxc)} <small>NXC</small></b></div>`}
+     <div class="row"><span>${t('KEEPER_FROM_BLOCK')}</span><b>${esc(me.eligible_from ?? '—')}</b></div>
+     <div class="row"><span>${t('KEEPER_PAYOUT')}</span><b class="mono sm">${esc(short(String(me.payout || '')))}</b></div>
+     <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="gh" id="kexit">${t('KEEPER_EXIT')}</button></div>`
+        : pending ? '' : `<div class="mu" style="margin:8px 0 10px">${t('KEEPER_ABOUT')}</div>
+   <div class="kinds">
+    <div class="kind${keeperKind === 'free' ? ' on' : ''}" data-k="free"><div class="kt">${ic('net', 18)}${t('KEEPER_FREE')}</div>
+     <div class="kv">${t('KEEPER_FREE_PRICE')}</div><div class="mu sm">${t('KEEPER_FREE_HINT', ni.ok ? ni.free_share : '…')}</div></div>
+    <div class="kind${keeperKind === 'bond' ? ' on' : ''}" data-k="bond"><div class="kt">${ic('shield', 18)}${t('KEEPER_BONDED')}</div>
+     <div class="kv">${bond}</div><div class="mu sm">${t('KEEPER_BONDED_HINT', ni.ok ? ni.bond_share : '…')}</div></div>
+   </div>
+   <div class="mu sm" style="margin:8px 0 4px">${keeperKind === 'bond' ? `${t('KEEPER_BOND_HINT')} ` : ''}${days}${ni.ok ? ' ' + t('KEEPER_COUNTS', ni.nodes, ni.free) : ''}</div>
    <div class="row"><span>${t('KEEPER_ADDRESS')}</span><b class="mono sm">${esc(short(S.address))} · ${esc(S.name)}</b></div>
-   <div class="row"><span>${t('KEEPER_BOND_NOW')}</span><b>${bond}</b></div>
-   <div class="mu sm" style="margin:2px 0 10px">${t('KEEPER_BOND_HINT')} ${days}</div>
-   ${mine ? '' : `<div class="khint">${ic('info', 16)}<span>${t('KEEPER_RUN_HINT')}</span></div>`}
    <div class="lbl">${t('KEEPER_PAYOUT_TO')}</div><input class="inp mono" id="kpay" placeholder="${t('KEEPER_PAYOUT_HINT')}">
-   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="kexit">${t('KEEPER_EXIT')}</button><button class="btn" id="kreg">${ic('shield', 16)}${t('KEEPER_REGISTER')}</button></div>`;
-    $('kreg').onclick = () => keeperAsk('register');
-    $('kexit').onclick = () => keeperAsk('exit');
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn" id="kreg">${ic('shield', 16)}${t(keeperKind === 'free' ? 'KEEPER_REGISTER_FREE' : 'KEEPER_REGISTER')}</button></div>`}`;
+    document.querySelectorAll('.kind').forEach(el => el.onclick = () => { keeperKind = el.dataset.k; drawKeeper(); });
+    const kr = document.getElementById('kreg');
+    if (kr)
+        kr.onclick = () => keeperAsk('register');
+    const ke = document.getElementById('kexit');
+    if (ke)
+        ke.onclick = () => keeperAsk('exit');
+    const kon = document.getElementById('kon');
+    if (kon)
+        kon.onclick = async () => {
+            const r = yes(me.has_key) ? await call('node', 'node_key_off') : JSON.parse(await invoke('node_on'));
+            toast(r.ok ? t(yes(me.has_key) ? 'KEEPER_TURNED_OFF' : 'KEEPER_TURNED_ON') : (r.text || t('ERR_GENERIC')));
+            await refreshNode();
+            drawKeeper();
+        };
+    const ka = document.getElementById('kauto');
+    if (ka)
+        ka.onclick = async () => { keeperAuto = await invoke('node_auto', { on: !keeperAuto }); drawKeeper(); };
+}
+/** При опросе: сменилось состояние (оформлен, включён…) — перерисовать блок; иначе только строку
+ * состояния — чтобы не стереть набранный адрес выплат. */
+let keeperSig = '';
+function updateKeeper() {
+    const me = nodeMine, sig = [me.registered, me.pending, me.has_key, me.free].join();
+    if (sig !== keeperSig) {
+        keeperSig = sig;
+        return drawKeeper();
+    }
+    const line = document.querySelector('#keeper .kline');
+    if (!line)
+        return;
+    const st = keeperState();
+    line.className = 'kline ' + st.cls;
+    const span = line.querySelector('span');
+    if (span)
+        span.textContent = st.text;
+}
+/** Автозапуск своего узла (метка `node_auto`, общая с лаунчером). */
+let keeperAuto = false;
+/** После входа: автозапуск включён и узел этого кошелька оформлен — включить его (J-120). */
+async function nodeAutostart() {
+    keeperAuto = await invoke('node_auto', {}).catch(() => false);
+    if (!keeperAuto)
+        return;
+    const st = await call('node', `node_status ${S.address}`);
+    if (yes(st.registered) && !yes(st.has_key)) {
+        const r = JSON.parse(await invoke('node_on'));
+        if (r.ok)
+            toast(t('KEEPER_AUTO_STARTED'));
+    }
 }
 function keeperAsk(what) {
-    const pay = $('kpay').value.trim();
-    const text = what === 'register' ? t('KEEPER_CONFIRM_REG', nice(nodeInfo.bond_nxc)) : t('KEEPER_CONFIRM_EXIT');
-    modal(`<div class="h" style="margin-bottom:10px">${ic('shield')}${what === 'register' ? t('KEEPER_REGISTER') : t('KEEPER_EXIT')}</div>
+    const payEl = document.getElementById('kpay'), pay = payEl ? payEl.value.trim() : '';
+    const free = keeperKind === 'free';
+    const text = what === 'exit' ? t('KEEPER_CONFIRM_EXIT') : free ? t('KEEPER_CONFIRM_FREE', nodeInfo.free_share ?? '') : t('KEEPER_CONFIRM_REG', nice(nodeInfo.bond_nxc));
+    const title = what === 'exit' ? t('KEEPER_EXIT') : t(free ? 'KEEPER_REGISTER_FREE' : 'KEEPER_REGISTER');
+    modal(`<div class="h" style="margin-bottom:10px">${ic('shield')}${title}</div>
    <div class="mu">${text}</div>
    <div class="row" style="margin-top:8px"><span>${t('KEEPER_ADDRESS')}</span><b class="mono sm">${esc(short(S.address))}</b></div>
    ${what === 'register' ? `<div class="row"><span>${t('KEEPER_PAYOUT')}</span><b class="mono sm">${pay ? esc(short(pay.toUpperCase())) : t('KEEPER_PAYOUT_SELF')}</b></div>` : ''}
@@ -1143,8 +1328,9 @@ function keeperAsk(what) {
     $('kno').onclick = closeModal;
     $('kyes').onclick = async () => {
         $('kyes').disabled = true;
-        // Адрес выплат передаётся вторым словом после своего адреса (`node_register <свой> <выплаты>`).
-        const cmd = what === 'exit' ? 'node_exit' : pay ? `node_register ${S.address} ${pay}` : 'node_register';
+        // Адрес выплат — вторым словом после своего адреса (`node_register[_free] <свой> <выплаты>`).
+        const reg = free ? 'node_register_free' : 'node_register';
+        const cmd = what === 'exit' ? 'node_exit' : pay ? `${reg} ${S.address} ${pay}` : reg;
         const r = await call('wallet', cmd);
         if (!r.ok) {
             const m = { bad_address: 'ERR_BAD_ADDRESS', not_own_key: 'KEEPER_NOT_OWN', not_enough_funds: 'ERR_NOT_ENOUGH' };
@@ -1152,6 +1338,10 @@ function keeperAsk(what) {
             $('kyes').disabled = false;
             return;
         }
+        if (what === 'register')
+            await invoke('node_on').catch(() => { });
+        else
+            await call('node', 'node_key_off');
         closeModal();
         toast(what === 'register' ? t('KEEPER_REG_SENT') : t('KEEPER_EXIT_SENT'));
         await refreshNode();
@@ -1162,6 +1352,8 @@ function keeperAsk(what) {
 async function startMiniNode() {
     miniOn = true;
     document.body.classList.add('miniwin');
+    const a = await call('wallet', 'address');
+    S.address = a.ok ? String(a.address).toUpperCase() : '';
     $('minipanel').innerHTML = `<div class="mtop" id="mmdrag">${ic('net', 18)}<span>${t('NAV_NODE')}</span>
      <div class="mbtns"><button class="mx" id="mmexit" title="${t('MINI_EXIT')}">${ic('expand', 15)}</button>
       <button class="mx" id="mmmin" title="${t('MINI_HIDE')}">${ic('minus', 15)}</button></div></div>
@@ -1193,9 +1385,9 @@ function drawMiniNode() {
     el.className = 'mrate ' + (!ok ? 'bad' : sync ? 'ac' : '');
     $('mnl1').textContent = ok ? `${t('BAR_HEIGHT')} ${n.height} · ${t('BAR_PEERS', n.peers)}` : '';
     $('mnl2').textContent = t('BAR_KEEPERS', nodeInfo.ok ? nodeInfo.nodes : '…');
-    const reg = nodeMine.registered === true || nodeMine.registered === 'true';
-    $('mnkeep').innerHTML = `${ic('shield', 14)} ${reg ? t('KEEPER_REGISTERED') : nodeMine.has_key ? t('KEEPER_NOT_REGISTERED') : t('KEEPER_NO_KEY')}`;
-    $('mnkeep').className = 'mkeep' + (reg ? ' on' : '');
+    const reg = yes(nodeMine.registered), on = reg && yes(nodeMine.has_key);
+    $('mnkeep').innerHTML = `${ic('shield', 14)} ${!reg ? t(yes(nodeMine.pending) ? 'KEEPER_PENDING_SHORT' : 'KEEPER_NO_KEY') : on ? t('KEEPER_ON_SHORT') : t('KEEPER_OFF_SHORT')}`;
+    $('mnkeep').className = 'mkeep' + (on ? ' on' : '');
     tickNodeUp();
 }
 function pageInfo() {
@@ -1210,13 +1402,52 @@ function pageInfo() {
 }
 function pageSettings() {
     const dark = document.body.classList.contains('dark');
+    const sw = (id, label, hint) => `<div class="row"><div><div>${label}</div><div class="mu sm">${hint}</div></div><div class="sw" id="${id}"></div></div>`;
     $('page').innerHTML = `<div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
    <div class="row"><span>${t('LANGUAGE')}</span><div class="tabs">${langs.map(l => `<span class="${l.code === curLang ? 'on' : ''}" data-lang="${esc(l.code)}">${esc(l.native_name)}</span>`).join('')}</div></div></div>
+   <div class="card"><b>${t('NAV_NODE')}</b>
+    ${sw('sbg', t('SET_BACKGROUND'), t('SET_BACKGROUND_HINT'))}
+    <div class="mu sm" id="sbgnow" style="margin:-2px 0 6px"></div>
+    ${sw('snotify', t('SET_NOTIFY'), t('SET_NOTIFY_HINT'))}</div>
    <div class="card"><b>${t('WALLET_DEFAULT_NAME')}</b><div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>`;
     $('td').onclick = () => { setTheme('dark'); pageSettings(); };
     $('tl').onclick = () => { setTheme('light'); pageSettings(); };
     $('out').onclick = logout;
     document.querySelectorAll('[data-lang]').forEach(el => el.onclick = () => setLang(el.dataset.lang));
+    drawBgNotify();
+    $('sbg').onclick = async () => {
+        const on = $('sbg').classList.contains('go');
+        if (on && yes(S.info.service)) {
+            // Выключаем, а узел сейчас работает в фоне: спросить, остановить ли его при закрытии окна.
+            modal(`<div class="h" style="margin-bottom:10px">${t('SET_BACKGROUND')}</div><div class="mu">${t('SET_BG_STOP_ASK')}</div>
+       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="bgkeep">${t('SET_BG_KEEP')}</button><button class="btn" id="bgstop">${t('SET_BG_STOP')}</button></div>`);
+            $('bgkeep').onclick = async () => { await invoke('background', { on: false, stopNow: false }); closeModal(); drawBgNotify(); toast(t('SET_BG_OFF')); };
+            $('bgstop').onclick = async () => { await invoke('background', { on: false, stopNow: true }); closeModal(); drawBgNotify(); toast(t('SET_BG_OFF_STOP')); };
+            return;
+        }
+        await invoke('background', { on: !on, stopNow: false });
+        drawBgNotify();
+        toast(t(on ? 'SET_BG_OFF' : 'SET_BG_ON'));
+    };
+    $('snotify').onclick = async () => {
+        const on = $('snotify').classList.contains('go');
+        const r = await call('node', on ? 'notify off' : 'notify on');
+        if (r.ok && !on)
+            await call('node', `watch ${S.address}`);
+        drawBgNotify();
+        toast(r.ok ? t(on ? 'SET_NOTIFY_OFF' : 'SET_NOTIFY_ON') : (r.text || t('ERR_GENERIC')));
+    };
+}
+/** Переключатели «узел в фоне» и «уведомления» — по настоящему состоянию (метка в папке, ответ узла). */
+async function drawBgNotify() {
+    const [bg, nt] = await Promise.all([invoke('background', {}).catch(() => false), call('node', 'notify status')]);
+    const a = document.getElementById('sbg'), b = document.getElementById('snotify'), now = document.getElementById('sbgnow');
+    if (a)
+        a.classList.toggle('go', !!bg);
+    if (b)
+        b.classList.toggle('go', yes(nt.notify));
+    if (now)
+        now.textContent = yes(S.info.service) ? t('SET_BG_NOW_ON') : bg ? t('SET_BG_NEXT') : '';
 }
 // ---------- строка состояния и опрос ----------
 function renderBar() {

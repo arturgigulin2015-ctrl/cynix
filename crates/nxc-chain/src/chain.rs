@@ -551,8 +551,19 @@ impl Chain {
     pub fn node_challenge(&self, epoch: u64, node_key: &PublicKey) -> Option<(u64, Hash)> {
         let start = epoch * self.p.node_epoch;
         let (lo, hi) = proof_heights(&self.p, start)?;
-        let seed = hash_parts(&[&self.main_id(start)?, node_key]);
+        // Что доказывать — из блока момента проверки: пока его нет, ответ не подготовить (J-118).
+        let seed = hash_parts(&[&self.main_id(self.node_call(epoch, node_key)?)?, node_key]);
         Some((lo + u64_at(&seed, 0) % (hi - lo + 1), seed))
+    }
+
+    /// Момент проверки узла в эпохе (J-118): высота из хеша первого блока эпохи и ключа узла —
+    /// до этого блока его не знает никто, и у каждого узла он свой. Что доказывать — из хеша
+    /// самого блока момента, поэтому ответ — в следующих `proof_window` блоках после него.
+    pub fn node_call(&self, epoch: u64, node_key: &PublicKey) -> Option<u64> {
+        let start = epoch * self.p.node_epoch;
+        let span = self.p.node_epoch.saturating_sub(self.p.proof_window + 1).max(1);
+        let seed = hash_parts(&[b"call", &self.main_id(start)?, node_key]);
+        Some(start + 1 + u64_at(&seed, 0) % span)
     }
 
     /// Правила транзакции узла поверх текущего состояния (без nonce, комиссии и баланса).
@@ -561,7 +572,7 @@ impl Chain {
             return Err(NodeError::FundOnlyToOwner);
         }
         match &t.op {
-            NodeOp::Register { node_key, .. } => {
+            NodeOp::Register { node_key, .. } | NodeOp::RegisterFree { node_key, .. } => {
                 if *node_key != t.from {
                     return Err(NodeError::NotOwnKey);
                 }
@@ -576,12 +587,12 @@ impl Chain {
             }
             NodeOp::Proof { epoch, tx_count, tx, path } => {
                 let e = self.state.node(&t.from).ok_or(NodeError::Unknown)?;
-                let pos = height % self.p.node_epoch;
-                if *epoch != height / self.p.node_epoch || pos == 0 || pos >= self.p.proof_window {
-                    return Err(NodeError::WrongTime);
-                }
                 if e.registered_epoch >= *epoch {
                     return Err(NodeError::NotYetEligible);
+                }
+                let call = self.node_call(*epoch, &t.from).ok_or(NodeError::NoChallenge)?;
+                if *epoch != height / self.p.node_epoch || height <= call || height > call + self.p.proof_window {
+                    return Err(NodeError::WrongTime);
                 }
                 if self.state.is_proved(&t.from) {
                     return Err(NodeError::AlreadyProved);
@@ -659,6 +670,7 @@ impl Chain {
     fn locked(&self, t: &NodeTx, bond: u64) -> u64 {
         match &t.op {
             NodeOp::Register { .. } => bond,
+            NodeOp::RegisterFree { .. } => 0,
             NodeOp::OfferOpen { amount, .. } => amount.saturating_add(self.p.market_bond),
             _ => 0,
         }
@@ -721,6 +733,11 @@ impl Chain {
         match &t.op {
             NodeOp::Register { node_key, payout } => {
                 let e = NodeEntry { owner: t.from, payout: *payout, bond, registered_epoch: height / self.p.node_epoch, missed: 0 };
+                self.state.set_node(*node_key, Some(e));
+            }
+            // Бесплатный узел — запись с залогом 0 (J-118).
+            NodeOp::RegisterFree { node_key, payout } => {
+                let e = NodeEntry { owner: t.from, payout: *payout, bond: 0, registered_epoch: height / self.p.node_epoch, missed: 0 };
                 self.state.set_node(*node_key, Some(e));
             }
             NodeOp::Exit { node_key } => self.release_node(*node_key, height),
@@ -798,15 +815,24 @@ impl Chain {
             }
         }
         let mut g = self.state.globals;
-        let (each, rest) = node_epoch_payout(g.node_pool, proved.len() as u64);
-        for k in &proved {
-            let payout = self.state.node(k).map_or(*k, |e| e.payout);
-            let mut a = self.state.account(&payout);
-            a.balance = a.balance.checked_add(each).ok_or(BlockError::Overflow)?;
-            self.state.set_account(payout, a);
+        // Два котла (J-118): бесплатным — `node_free_share_percent` пула, узлам с залогом — остальное.
+        // Нет ответивших бесплатных — всё узлам с залогом; нет узлов с залогом — их доля копится.
+        let (bonded, free): (Vec<PublicKey>, Vec<PublicKey>) = proved.iter().partition(|k| self.state.node(k).is_some_and(|e| e.bond > 0));
+        let free_pool = if free.is_empty() { 0 } else { u64::try_from(u128::from(g.node_pool) * u128::from(self.p.node_free_share_percent) / 100).unwrap_or(0) };
+        let bonded_pool = if bonded.is_empty() { 0 } else { g.node_pool - free_pool };
+        let mut paid = 0u64;
+        for (group, pool) in [(&bonded, bonded_pool), (&free, free_pool)] {
+            let (each, _) = node_epoch_payout(pool, group.len() as u64);
+            for k in group {
+                let payout = self.state.node(k).map_or(*k, |e| e.payout);
+                let mut a = self.state.account(&payout);
+                a.balance = a.balance.checked_add(each).ok_or(BlockError::Overflow)?;
+                self.state.set_account(payout, a);
+                paid += each;
+            }
         }
-        if !proved.is_empty() {
-            g.node_pool = rest;
+        if paid > 0 {
+            g.node_pool -= paid;
             self.state.set_globals(g);
         }
         let eligible: Vec<(PublicKey, NodeEntry)> =
@@ -1147,9 +1173,10 @@ impl Chain {
     /// его сам из своих блоков. `None` — сейчас не нужен (не в реестре, уже ответил, вне окна).
     pub fn storage_proof(&self, node: &Keypair) -> Option<NodeTx> {
         let (key, height) = (node.public(), self.height() + 1);
-        let (epoch, pos) = (height / self.p.node_epoch, height % self.p.node_epoch);
+        let epoch = height / self.p.node_epoch;
         let e = self.state.node(&key)?;
-        if e.registered_epoch >= epoch || self.state.is_proved(&key) || pos == 0 || pos >= self.p.proof_window {
+        let call = self.node_call(epoch, &key)?;
+        if e.registered_epoch >= epoch || self.state.is_proved(&key) || height <= call || height > call + self.p.proof_window {
             return None;
         }
         let (h, seed) = self.node_challenge(epoch, &key)?;
@@ -1359,7 +1386,7 @@ impl Chain {
                     // Одна транзакция на ключ узла, на предложение и (для открытия и принятия) на кошелёк
                     // в блоке: проверка идёт по состоянию до блока, так они не столкнутся.
                     let keys: Vec<PublicKey> = match &n.op {
-                        NodeOp::Register { node_key, .. } | NodeOp::Exit { node_key } => vec![*node_key],
+                        NodeOp::Register { node_key, .. } | NodeOp::RegisterFree { node_key, .. } | NodeOp::Exit { node_key } => vec![*node_key],
                         NodeOp::Proof { .. } => vec![n.from],
                         NodeOp::OfferOpen { .. } => vec![hash_parts(&[b"market", &n.from])],
                         NodeOp::OfferTake { offer } => vec![hash_parts(&[b"market", &n.from]), *offer],

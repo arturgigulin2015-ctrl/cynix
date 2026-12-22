@@ -69,7 +69,9 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 |---|---|---|
 | `status` | состояние | `network`, `file` (есть ли файл), `unlocked`, `address` |
 | `create <пароль>` | новые 12 слов, файл зашифрован паролем (≥ 8 символов) | `words` (показать один раз!), `address` |
-| `restore <12 слов> <пароль>` | восстановить по словам | `address` |
+| `create24 <пароль>` | то же, 24 слова (J-117) | `words`, `address` |
+| `password2 <второй пароль>` | перед `create`/`create24`/`restore`: файл откроет любой из двух паролей (J-115, J-117) | — |
+| `restore <12 или 24 слова> <пароль>` | восстановить по словам (24 — J-117) | `address` |
 | `unlock <пароль>` / `unlock2 <второй>` / `lock` | открыть ключ / убрать из памяти (файл «любой из двух паролей» — обычный `unlock`, J-115; файл «нужны оба»: на `unlock` ответ `second_password`, затем `unlock2`, J-109) | `address` / — |
 | `address` | адрес | `address` |
 | `balance` | баланс у узла | `balance`, `nonce`, `height` |
@@ -82,10 +84,11 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `wallet_add [имя]` / `wallet_rename <n> <имя>` / `wallet_sync <n> on\|off` / `wallet_remove <n>` | список: добавить открытый, переименовать, синхронизация, убрать (файл остаётся) | `wallets` |
 | `sync_find [секунд]` | найти другие устройства с этим кошельком (через узел, в шифре) | `devices`: [{`id`, `name`, `wants_me`}] |
 | `sync_start <id> [секунд]` | согласие этого устройства; ждёт согласия того, соединяется напрямую, обменивается кошельками | `peer`, `sent`, `received` (новых), `renamed` |
+| `node_secret` | ключ кошелька для своего узла — передать узлу `node_key`, человеку не показывать (J-120) | `secret` |
 | `mature_now` | ВЫКЛЮЧЕНО (J-098) — отвечает `disabled`; было: забрать созревающие сейчас (J-097) | `blocks`, `matured`, `maturing` |
 | `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`, `pending`, `secs_left`, `online`}], `height`; чужие непринятые предложения продавцов не в сети не показываются (J-091) |
 | `offer_open sell\|buy <сумма> [текст]` / `offer_cancel <id>` / `offer_take <id>` / `deal_done <id> <сколько>` | открыть, снять, принять, согласие закрыть | `offer`, `fee` |
-| `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, через узлы, J-084) | `peer_online`, `messages`: [{`from`: me/peer, `text`}] |
+| `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, на узлах до 7 дней, J-127) | `peer_online` (ключ собеседника есть — писать можно, даже если он не в сети), `messages`: [{`from`: me/peer, `text`, `time` unix}], `my_bytes` (размер моей переписки), `keep_secs` (сколько узлы хранят мои сообщения при таком размере). Ошибка `not_stored` — слишком часто (20 в минуту) или неверные часы |
 | `sync_items` / `sync_import <n> <пароль>` | пришедшие новые кошельки / добавить (пароль от того кошелька) | `items` / `already`, `name`, `path` |
 Коды ошибок: `locked`, `bad_password`, `weak_password`, `file_exists`, `no_file`, `bad_words`, `bad_address`, `bad_amount`, `not_enough_funds`, `rejected` (узел не принял, причина в `text`), `node_offline`, `missing_arg`, `sync_off`, `no_answer`, `no_direct` (устройства не видят друг друга напрямую), `transfer`.
 
@@ -97,13 +100,18 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `stats` | показатели | `running`, `hashrate` (хеш/с за 2 с), `hashes`, `blocks_found`, `height`, `algo`, `threads`, `seconds`, `error` (если узел пропал), `max_threads` (всего ядер — и без майнинга) |
 Коды ошибок: `bad_address`, `bad_threads`, `already_running`.
 
+### Фоновая служба узла (J-122)
+`nxc-node … --control 127.0.0.1:9433` — те же команды по локальному TCP, первая строка — пароль из `<data>/control.token` (создаётся при запуске, права 600). Ядро лаунчера (`Core::start`): если служба уже работает — подключается к ней; если включено «узел в фоне» (метка `background` в папке) — запускает узел отдельной службой (своя группа процессов) и подключается. Закрытие окна службу не останавливает; остановить — команда `stop`. Порт управления = порт узла + 100.
+
 ### nxc-node — `nxc-node … --app`
 | Команда | Что делает | Ответ |
 |---|---|---|
 | `status` | состояние узла | `network`, `height`, `tip`, `tip_time`, `peers`, `best_peer_height`, `syncing`, `mempool`, `nodes`, `uptime` |
 | `peers` | список пиров | `peers: [{addr, height, checked}]` |
-| `nodes` | «держатели сети» | `nodes` (всего), `paid_this_epoch` (получат выплату), `proved_this_epoch` (уже ответили), `epoch`, `bond`/`bond_nxc` (залог для регистрации сейчас), `epoch_blocks` (J-106) |
-| `node_status` | свой ключ узла (`--node-key`) | `has_key`, `node_key`, `registered`, `bond` (`bond_nxc`), `missed`, `proved_this_epoch`, `payout` |
+| `nodes` | «держатели сети» | `nodes` (всего), `paid_this_epoch` (получат выплату), `proved_this_epoch` (уже ответили), `epoch`, `bond`/`bond_nxc` (залог для регистрации сейчас), `epoch_blocks` (J-106), `free` (бесплатных узлов), `free_share` / `bond_share` (доли пула бесплатным и узлам с залогом, %, J-118) |
+| `node_status [адрес]` | узел этого адреса (или ключа узла) — J-120 | `has_key` (узел отвечает на проверки этим ключом), `key_set`, `node_key`, `height`, `block_time_secs`, `pending` (оформляется — ждёт блока), `registered`, `eligible_from` (с какого блока начнёт получать), `call` (момент проверки в эти сутки), `bond` (`bond_nxc`), `free`, `missed`, `proved_this_epoch`, `payout` |
+| `watch <адрес>` / `unwatch <адрес>` / `notify on\|off\|status` | слежка за адресами и уведомления рабочего стола «пришло N NXC», «созрело N NXC» (J-122) | `notify`, `watched` |
+| `node_key <секрет>` / `node_key_off` | включить / выключить ответы на проверки ключом кошелька без перезапуска (J-120); секрет — от кошелька `node_secret` | `node_key` |
 | `stop` | ответить и выйти | — |
 
 ### Будет позже

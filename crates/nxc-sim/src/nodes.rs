@@ -80,6 +80,8 @@ pub fn run(p: &Params) {
     let s = sybil(p);
     println!();
     compare_bonds(p);
+    println!();
+    free_vs_bonded(p);
 
     println!();
     if let Some(y) = first_year_yield_1000 {
@@ -281,6 +283,34 @@ fn compare_bonds(p: &Params) {
             if m == p.bond_reward_multiple { "  ← сейчас" } else { "" }
         );
     }
+}
+
+/// Два котла (J-118): узлам с залогом — 100% − `node_free_share_percent`, бесплатным — доля.
+/// Пул — как в первый год. «Фальшивые»: один человек запускает F бесплатных узлов среди 100
+/// честных бесплатных; каждый ответ на проверку стоит минимальную комиссию.
+fn free_vs_bonded(p: &Params) {
+    let t = year_totals(p, 0);
+    let epochs = p.blocks_per_year() / p.node_epoch;
+    let day_pool = t.pool / epochs.max(1);
+    let free_pool = day_pool * p.node_free_share_percent / 100;
+    let bonded_pool = day_pool - free_pool;
+    let bond = node_bond(p, t.reward_start);
+    let fee = p.min_fee * 3; // ответ на проверку ~300 байт — ~3 минимальные комиссии
+    println!("== Бесплатные узлы и узлы с залогом (J-118), пул первого года: {} NXC в сутки ==", nxc(day_pool));
+    println!("{:>14} {:>14} {:>18} {:>12} {:>20}", "с залогом", "бесплатных", "с залогом — в сутки", "доход, %/г", "бесплатному — в сутки");
+    for (b, f) in [(100u64, 100u64), (1_000, 1_000), (1_000, 10_000), (3_000, 1_000)] {
+        let each_b = bonded_pool / b;
+        let each_f = free_pool / f;
+        let y = u128::from(each_b) * u128::from(epochs) * 100 / u128::from(bond.max(1));
+        println!("{b:>14} {f:>14} {:>18} {:>12} {:>20}", nxc4(each_b), y, nxc4(each_f.saturating_sub(fee)));
+    }
+    println!("Фальшивые бесплатные узлы одного человека среди 100 честных бесплатных:");
+    println!("{:>10} {:>18} {:>18} {:>22}", "фальшивых", "получит в сутки", "комиссии в сутки", "узлам с залогом — без изменений");
+    for fake in [100u64, 1_000, 10_000, 100_000] {
+        let got = free_pool * fake / (fake + 100);
+        println!("{fake:>10} {:>18} {:>18} {:>22}", nxc4(got), nxc4(fee * fake), "да");
+    }
+    println!("ИТОГ: узлы с залогом получают {}% пула при любом числе бесплатных; фальшивые бесплатные делят только {}%.", 100 - p.node_free_share_percent, p.node_free_share_percent);
 }
 
 fn nxc(atoms: u64) -> String {

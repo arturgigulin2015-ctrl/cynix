@@ -86,8 +86,12 @@ pub struct Params {
     pub bond_reward_multiple: u64,
     /// SPEC 4.3: эпоха узлов, блоков. В конце эпохи `node_pool` делится поровну.
     pub node_epoch: u64,
-    /// SPEC 4.3: ответ на проверку хранения принимается только в первых стольких блоках эпохи.
+    /// SPEC 4.3 (J-118): у каждого узла свой случайный момент проверки в эпохе (из хеша первого
+    /// блока эпохи — заранее не знает никто); ответ принимается только в стольких блоках от него.
     pub proof_window: u64,
+    /// Доля пула узлов бесплатным узлам (без залога), % (J-118); остальное — узлам с залогом.
+    /// Фальшивые бесплатные узлы делят только эту долю и платят комиссию за каждый ответ.
+    pub node_free_share_percent: u64,
     /// SPEC 4.2: залог возвращается через столько блоков после выхода (~7 суток).
     pub bond_unlock: u64,
     /// SPEC 4.2: столько эпох подряд без ответа — узел снимается, залог возвращается.
@@ -222,6 +226,21 @@ pub struct Params {
     /// Непринятое предложение живёт столько блоков (2 суток), начатая сделка — столько (7 суток).
     pub market_offer_blocks: u64,
     pub market_deal_blocks: u64,
+    /// Чат сделки на узлах (J-127, правило узла, не сети). Срок хранения — `chat_ttl`: переписка одного
+    /// участника до `chat_free_bytes` живёт `chat_ttl_secs`, дальше обратно пропорционально размеру;
+    /// больше `chat_max_bytes` — удаляются самые старые сообщения. Размер — зашифрованные байты сообщений.
+    pub chat_ttl_secs: u64,
+    pub chat_free_bytes: u64,
+    pub chat_max_bytes: u64,
+    /// Одно сообщение не длиннее; одного участника — не больше стольких за минуту.
+    pub chat_item_bytes: u64,
+    pub chat_per_minute: u64,
+    /// Время сообщения может обгонять часы узла не больше чем на столько секунд.
+    pub chat_future_secs: u64,
+    /// Чат закрытой сделки удаляется через столько секунд (запас на смену ветки).
+    pub chat_closed_secs: u64,
+    /// Узел хранит переписку не больше стольких участников (по одной на участника сделки).
+    pub chat_sides: u64,
     pub devsync_ttl_secs: u64,
     pub devsync_item_bytes: u64,
     pub devsync_box_items: u64,
@@ -240,6 +259,11 @@ pub struct Params {
 }
 
 impl Params {
+    /// Сколько секунд узлы хранят сообщения участника сделки, если вся его переписка — `bytes` (J-127).
+    pub const fn chat_ttl(&self, bytes: u64) -> u64 {
+        if bytes <= self.chat_free_bytes { self.chat_ttl_secs } else { self.chat_ttl_secs * self.chat_free_bytes / bytes }
+    }
+
     /// Адрес фонда для блока `height` (J-113).
     pub const fn fund_at(&self, height: u64) -> [u8; 32] {
         if height < self.fund_switch_height { self.fund_address_old } else { self.fund_address }
@@ -300,7 +324,8 @@ pub const MAINNET: Params = Params {
     // 10 (J-107, решение пользователя): ~28 000 узлов при доходе 10% в год; было 100 — ~2 800 (J-025).
     bond_reward_multiple: 10,
     node_epoch: 720,
-    proof_window: 360,
+    proof_window: 5,
+    node_free_share_percent: 10,
     bond_unlock: 5_040,
     max_missed_epochs: 3,
     max_proof_tx_bytes: 2_048,
@@ -363,6 +388,14 @@ pub const MAINNET: Params = Params {
     market_wallets_per_ip: 30,
     market_offer_blocks: 1_440,
     market_deal_blocks: 5_040,
+    chat_ttl_secs: 7 * 86_400,
+    chat_free_bytes: 8 * 1_024,
+    chat_max_bytes: 64 * 1_024,
+    chat_item_bytes: 512,
+    chat_per_minute: 20,
+    chat_future_secs: 120,
+    chat_closed_secs: 3_600,
+    chat_sides: 2_048,
     devsync_ttl_secs: 120,
     devsync_item_bytes: 512,
     devsync_box_items: 4,

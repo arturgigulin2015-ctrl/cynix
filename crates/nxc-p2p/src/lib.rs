@@ -7,6 +7,7 @@
 //! - `proto`: сообщения между узлами и кошельками по TCP (J-034, J-038, J-043).
 
 pub mod app;
+pub mod chat;
 pub mod proto;
 
 use std::collections::HashSet;

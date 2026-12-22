@@ -386,13 +386,25 @@ fn node_tx(c: &Chain, k: &Keypair, op: nxc_chain::NodeOp) -> nxc_chain::NodeTx {
 /// Ответ на проверку хранения для `node` в текущей эпохе (как его соберёт узел).
 fn proof(c: &Chain, node: &Keypair) -> nxc_chain::NodeTx {
     let epoch = (c.height() + 1) / c.p.node_epoch;
-    let (h, seed) = c.node_challenge(epoch, &node.public()).expect("вызов есть");
+    let Some((h, seed)) = c.node_challenge(epoch, &node.public()) else {
+        // Момент проверки ещё не наступил — ответ-пустышка (для проверок «рано/не время»).
+        return node_tx(c, node, nxc_chain::NodeOp::Proof { epoch, tx_count: 1, tx: vec![], path: vec![] });
+    };
     let block = c.block_at(h).unwrap().clone();
     let count = block.txs.len() as u64;
     let i = u64::from_le_bytes(seed[8..16].try_into().unwrap()) % count;
     let path = nxc_chain::block::tx_path(&block.txs, i as usize);
     let tx = block.txs[i as usize].encode();
     node_tx(c, node, nxc_chain::NodeOp::Proof { epoch, tx_count: count as u32, tx, path })
+}
+
+/// Домайнить до блока момента проверки узла в этой эпохе (J-118): ответ — в следующих блоках.
+fn mine_to_call(c: &mut Chain, node: &Keypair) {
+    let epoch = (c.height() + 1) / c.p.node_epoch;
+    let call = c.node_call(epoch, &node.public()).expect("первый блок эпохи есть");
+    if call > c.height() {
+        mine_to(c, call);
+    }
 }
 
 /// Домайнить до высоты `h` включительно.
@@ -430,8 +442,9 @@ fn node_register_prove_get_paid_and_exit() {
     mine_to(&mut c, 123);
     assert_eq!(c.add_tx(proof(&c, &node)), Err(TxError::Node(NodeError::NotYetEligible)), "в эпохе регистрации не отвечает");
 
-    // Эпоха 7 (блоки 140–159): ответ в окне 141–149.
+    // Эпоха 7 (блоки 140–159): ответ — в свои `proof_window` блоков от случайного момента (J-118).
     mine_to(&mut c, 140);
+    mine_to_call(&mut c, &node);
     let mut bad = proof(&c, &node);
     if let NodeOp::Proof { tx, .. } = &mut bad.op {
         tx[0] ^= 1;
@@ -439,7 +452,8 @@ fn node_register_prove_get_paid_and_exit() {
     let bad = nxc_chain::NodeTx::signed(&node, bad.chain_id, bad.nonce, bad.fee, bad.op);
     assert_eq!(c.add_tx(bad), Err(TxError::Node(NodeError::BadProof)), "чужая транзакция не проходит");
     c.add_tx(proof(&c, &node)).unwrap();
-    mine_to(&mut c, 141);
+    let h = c.height() + 1;
+    mine_to(&mut c, h);
     assert!(c.state.is_proved(&node.public()));
     assert_eq!(c.add_tx(proof(&c, &node)), Err(TxError::Node(NodeError::AlreadyProved)));
     let pool = c.state.globals.node_pool;
@@ -842,6 +856,7 @@ fn fund_pays_only_owner_and_tops_up_node_pool() {
     let node = key(1);
     c.add_tx(node_tx(&c, &node, NodeOp::Register { node_key: node.public(), payout: node.public() })).unwrap();
     mine_to(&mut c, 140);
+    mine_to_call(&mut c, &node);
     c.add_tx(proof(&c, &node)).unwrap();
     mine_to(&mut c, 157);
     let b157 = c.state.account(&fund.public()).balance;
@@ -874,4 +889,45 @@ fn fund_address_switches_at_height_and_testnet_address_is_users() {
     mine(&mut c, key(1).public(), 5);
     assert_eq!(c.state.account(&old.public()).balance, o, "с блока 5 прежний адрес больше ничего не получает");
     assert!(c.state.account(&new.public()).balance > 0, "новый адрес фонда получает");
+}
+
+#[test]
+fn free_node_gets_small_share_bonded_gets_rest_check_at_random_moment() {
+    use nxc_chain::{NodeError, NodeOp};
+    let mut c = node_chain();
+    let (bonded, free) = (key(1), key(3));
+    mine(&mut c, bonded.public(), 120);
+    c.add_tx(pay(&c, &bonded, free.public(), 10 * nxc_consensus::COIN)).unwrap();
+    mine_to(&mut c, 121);
+    let before_free = c.state.account(&free.public()).balance;
+    c.add_tx(node_tx(&c, &bonded, NodeOp::Register { node_key: bonded.public(), payout: bonded.public() })).unwrap();
+    c.add_tx(node_tx(&c, &free, NodeOp::RegisterFree { node_key: free.public(), payout: free.public() })).unwrap();
+    mine_to(&mut c, 122);
+    assert_eq!(c.state.node(&free.public()).unwrap().bond, 0, "бесплатный узел — без залога");
+    assert_eq!(before_free - c.state.account(&free.public()).balance, c.p.min_fee * 20, "снята только комиссия");
+    // Эпоха 7: у каждого свой момент проверки; до него ответ не принимается.
+    mine_to(&mut c, 140);
+    let calls = [(&bonded, c.node_call(7, &bonded.public()).unwrap()), (&free, c.node_call(7, &free.public()).unwrap())];
+    assert!(calls.iter().all(|(_, h)| (141..150).contains(h)), "момент — внутри эпохи");
+    let mut order = calls.to_vec();
+    order.sort_by_key(|(_, h)| *h);
+    for (k, call) in order {
+        if c.height() < call {
+            assert_eq!(c.add_tx(proof(&c, k)).unwrap_err(), TxError::Node(NodeError::WrongTime), "до момента проверки ответ не принимается");
+            mine_to(&mut c, call);
+        }
+        c.add_tx(proof(&c, k)).unwrap();
+        let h = c.height() + 1;
+        mine_to(&mut c, h);
+        assert!(c.state.is_proved(&k.public()));
+    }
+    mine_to(&mut c, 158);
+    let pool = c.state.globals.node_pool;
+    let (b0, f0) = (c.state.account(&bonded.public()).balance, c.state.account(&free.public()).balance);
+    mine_to(&mut c, 159);
+    let free_got = c.state.account(&free.public()).balance - f0;
+    // Пул в момент выплаты чуть больше: в него входит доля блока 159 и 1% фонда (J-110).
+    let pct = free_got * 1000 / pool;
+    assert!((100..=105).contains(&pct), "бесплатному — 10% пула: {pct}‰");
+    assert!(c.state.account(&bonded.public()).balance - b0 >= pool - free_got, "узлу с залогом — остальные 90% (плюс награды майнера)");
 }

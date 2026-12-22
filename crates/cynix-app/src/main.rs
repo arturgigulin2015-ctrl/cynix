@@ -64,12 +64,14 @@ fn info(st: tauri::State<State>) -> String {
     let Some(c) = c.as_ref().ok().and_then(|c| c.as_ref()) else { return err(&st.error) };
     let last = c.last_wallet();
     format!(
-        "{{\"ok\":true,\"network\":\"{}\",\"dir\":\"{}\",\"last\":\"{}\",\"last_exists\":{},\"version\":\"{}\"}}",
+        "{{\"ok\":true,\"network\":\"{}\",\"dir\":\"{}\",\"last\":\"{}\",\"last_exists\":{},\"version\":\"{}\",\"service\":{}}}",
         c.net,
         esc(&c.dir.display().to_string()),
         esc(&last.display().to_string()),
         last.exists(),
-        env!("CARGO_PKG_VERSION")
+        env!("CARGO_PKG_VERSION"),
+        // Узел сейчас — фоновая служба (J-122): живёт и после закрытия окна.
+        c.node.is_service()
     )
 }
 
@@ -159,6 +161,65 @@ async fn mini(app: tauri::AppHandle, on: bool, kind: Option<String>) -> Result<(
     main.hide().map_err(e)
 }
 
+/// Включить свой узел (J-120): ключ кошелька (`node_secret`) идёт прямо к узлу (`node_key`) —
+/// между своими программами; окну (и человеку) он не показывается. Ответ узла — как есть.
+#[tauri::command]
+async fn node_on(app: tauri::AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<State>();
+        let secret = nxc_launcher::field(&call_now(&st, "wallet", "node_secret"), "secret").unwrap_or_default();
+        if secret.is_empty() {
+            return err("кошелёк не дал ключ для узла");
+        }
+        call_now(&st, "node", &format!("node_key {secret}"))
+    })
+    .await
+    .unwrap_or_else(|e| err(&e.to_string()))
+}
+
+/// Автозапуск своего узла (J-120): метка `node_auto` в папке сети — та же, что у лаунчера.
+/// `on` — включить/выключить; без него — только узнать. Ответ — включён ли.
+#[tauri::command]
+fn node_auto(st: tauri::State<State>, on: Option<bool>) -> bool {
+    let Ok(c) = st.core.lock() else { return false };
+    let Some(c) = c.as_ref() else { return false };
+    let f = c.dir.join("node_auto");
+    match on {
+        Some(true) => {
+            let _ = std::fs::write(&f, "1\n");
+        }
+        Some(false) => {
+            let _ = std::fs::remove_file(&f);
+        }
+        None => {}
+    }
+    f.exists()
+}
+
+/// «Узел в фоне» (J-122): метка `background` в папке сети — та же, что у лаунчера; действует со
+/// следующего запуска. Выключили, а узел сейчас в фоне, — `stop_now` ставит метку `stop_service`:
+/// остановить его при закрытии окна. Ответ — включено ли.
+#[tauri::command]
+fn background(st: tauri::State<State>, on: Option<bool>, stop_now: Option<bool>) -> bool {
+    let Ok(c) = st.core.lock() else { return false };
+    let Some(c) = c.as_ref() else { return false };
+    let (f, stop) = (c.dir.join("background"), c.dir.join("stop_service"));
+    match on {
+        Some(true) => {
+            let _ = std::fs::write(&f, "1\n");
+            let _ = std::fs::remove_file(&stop);
+        }
+        Some(false) => {
+            let _ = std::fs::remove_file(&f);
+            if stop_now == Some(true) {
+                let _ = std::fs::write(&stop, "1\n");
+            }
+        }
+        None => {}
+    }
+    f.exists()
+}
+
 fn shutdown(st: &State) {
     if let Ok(mut w) = st.wallet.lock()
         && let Some((w, _)) = w.take()
@@ -169,7 +230,13 @@ fn shutdown(st: &State) {
         && let Some(c) = c.take()
     {
         c.miner.close("quit");
-        c.node.close("stop");
+        let mut node = c.node;
+        // Фоновую службу (J-122) не останавливаем, если не попросили остановить при выходе.
+        if node.is_service() && c.dir.join("stop_service").exists() {
+            let _ = std::fs::remove_file(c.dir.join("stop_service"));
+            node.call("stop");
+        }
+        node.close("stop");
     }
 }
 
@@ -218,7 +285,7 @@ fn main() {
                 let _ = main.show();
             }
         })
-        .invoke_handler(tauri::generate_handler![call, info, wallet_open, wallet_remember, mini])
+        .invoke_handler(tauri::generate_handler![call, info, wallet_open, wallet_remember, mini, node_on, node_auto, background])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             eprintln!("окно не открылось: {e}");
