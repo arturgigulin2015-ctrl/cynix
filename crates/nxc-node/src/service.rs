@@ -50,13 +50,15 @@ impl Watch {
 
 /// Системное уведомление: Linux — D-Bus (`gdbus`, запасной `notify-send`), Windows — всплывающая подсказка PowerShell,
 /// macOS — `osascript`. Нет программы — молча пропускаем.
-/// Значок уведомления — логотип Cynix (вшит в программу, J-124).
-const ICON: &[u8] = include_bytes!("../../../docs/design/logo/cynix-icon.png");
+/// Значок уведомления — логотип пользователя без фона, осветлён: рабочий стол рисует его размером
+/// 16 точек на тёмном (вшит в программу, J-128).
+const ICON: &[u8] = include_bytes!("../../../assets/icons/cynix-notify.png");
 
-/// Файл значка рядом с данными узла (пишется один раз).
+/// Файл значка. В имени — хеш картинки: иначе после обновления остался бы старый файл, а рабочий
+/// стол ещё и помнит картинку по имени (J-128).
 fn icon_path() -> Option<PathBuf> {
-    let p = std::env::temp_dir().join("cynix-notify-logo.png");
-    if !p.exists() {
+    let p = std::env::temp_dir().join(format!("cynix-notify-{:02x?}.png", &nxc_crypto::hash(ICON)[..4]).replace(['[', ']', ',', ' '], ""));
+    if std::fs::read(&p).ok().as_deref() != Some(ICON) {
         std::fs::write(&p, ICON).ok()?;
     }
     Some(p)

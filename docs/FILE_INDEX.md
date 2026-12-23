@@ -5,7 +5,10 @@
 |---|---|
 | `Cargo.toml` | Workspace: крейты, edition 2024, линты (`unsafe_code`, `float_arithmetic` запрещены), оптимизация зависимостей в dev |
 | `CLAUDE.md` | Постоянный контекст агента и обязательные правила |
-| `starttest.sh` | Все проверки сразу; пропускает пройденные; итоги в `results/ch-results.txt`, вывод — `results/logs/` |
+| `scripts/starttest.sh` | Все проверки сразу; пропускает пройденные; итоги в `results/ch-results.txt`, вывод — `results/logs/` |
+| `scripts/release.sh`, `scripts/build-*.sh` | Готовые сборки zip: Linux x64 (с окном), Linux ARM64, Windows; по умолчанию в `dist/` (не в git) |
+| `assets/icons/`, `assets/logo/`, `assets/source/` | Значки, вшитые в программы; логотип отдельно; исходники пользователя (J-129) |
+| **cynix-app** `src/main.rs`, `src/desktop.rs`, `src/app.ts`, `ui/` | Окно: запуск программ и команды; ярлык и значок по теме; экраны; страница, стили, переводы |
 | `scripts/nodes_local.sh` | Проверка 3.8: 10 сценариев настоящих узлов, кошелька, майнера, моста и режима команд `--app` |
 | `scripts/platforms.sh` | Golden `state_root` на доступных платформах |
 | `scripts/audit.sh` | Автоматический аудит: unsafe, float, места остановки, зависимости, cargo audit |

@@ -98,7 +98,11 @@ const S = {
 };
 
 // ---------- тема ----------
-function setTheme(t: string) { document.body.classList.remove('dark', 'light'); document.body.classList.add(t); localStorage.setItem('theme', t); }
+/** Тема окна; вместе с ней меняется и значок программы (`app_icon`, J-129). */
+function setTheme(t: string) {
+  document.body.classList.remove('dark', 'light'); document.body.classList.add(t); localStorage.setItem('theme', t);
+  invoke('app_icon', { light: t === 'light' }).catch(() => {});
+}
 setTheme(localStorage.getItem('theme') || 'dark');
 
 // ---------- вход ----------

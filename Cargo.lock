@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "cynix-app"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-launcher",
  "tauri",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-chain"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-consensus",
  "nxc-crypto",
@@ -2010,11 +2010,11 @@ dependencies = [
 
 [[package]]
 name = "nxc-consensus"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 
 [[package]]
 name = "nxc-crypto"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-launcher"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-consensus",
  "rpassword",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-miner"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-chain",
  "nxc-consensus",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-node"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-chain",
  "nxc-consensus",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-p2p"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-consensus",
  "nxc-crypto",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-pow"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-chain",
  "nxc-consensus",
@@ -2075,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "nxc-sim"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-chain",
  "nxc-consensus",
@@ -2086,14 +2086,14 @@ dependencies = [
 
 [[package]]
 name = "nxc-state"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "nxc-crypto",
 ]
 
 [[package]]
 name = "nxc-wallet"
-version = "0.4.0-testnet"
+version = "0.4.1-testnet"
 dependencies = [
  "argon2",
  "chacha20poly1305",

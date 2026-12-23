@@ -9,7 +9,7 @@
 //! В regtest узел работает с настоящей проверкой работы (`--pow`) и быстрыми часами —
 //! так встроенный майнер находит блоки за секунды.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use nxc_launcher::{App, Core, Resp, expand, field, items};
@@ -1025,7 +1025,12 @@ fn fail(msg: &str) -> ! {
 /// Вопрос при каждом запуске (J-082): терминал или окно. `--mode terminal|window` — без вопроса.
 /// Окно (`cynix-app` рядом) запускается вместо меню; пока его нет — работаем в терминале.
 fn choose_mode(bin: &Path, mode: Option<String>, args: &[String]) {
+    let window = bin.join(format!("cynix-app{}", std::env::consts::EXE_SUFFIX));
     let mode = mode.unwrap_or_else(|| {
+        // Запустили двойным щелчком (J-129): терминала нет, вопрос никто не увидит — сразу окно.
+        if !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal() && window.exists() {
+            return "window".into();
+        }
         println!("Cynix — how do you want to run it?");
         println!("  1) Terminal — no graphical interface (for example, on a server)");
         println!("  2) Graphical interface");
@@ -1038,7 +1043,6 @@ fn choose_mode(bin: &Path, mode: Option<String>, args: &[String]) {
     if mode != "window" {
         return;
     }
-    let window = bin.join(format!("cynix-app{}", std::env::consts::EXE_SUFFIX));
     if !window.exists() {
         println!("The graphical interface is not ready yet — starting the terminal version.");
         return;

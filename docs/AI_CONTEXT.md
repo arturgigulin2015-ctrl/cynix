@@ -12,7 +12,7 @@ Rust workspace, edition 2024. Внешние библиотеки — тольк
 ## Команды
 Все проверки сразу (параллельно, пропускает пройденные, итоги в `results/ch-results.txt`):
 ```bash
-./starttest.sh
+./scripts/starttest.sh
 ```
 ```bash
 cargo test --workspace

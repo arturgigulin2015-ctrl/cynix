@@ -9,6 +9,9 @@
 //! Экраны — `ui/` (TypeScript `src/app.ts` → `ui/app.js` командой `npm run build`).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod desktop;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -220,6 +223,20 @@ fn background(st: tauri::State<State>, on: Option<bool>, stop_now: Option<bool>)
     f.exists()
 }
 
+/// Значок программы по теме окна (J-129): у самих окон (Windows, macOS, X11) и в ярлыке меню
+/// приложений (Linux; на Wayland панель берёт значок только оттуда).
+#[tauri::command]
+fn app_icon(app: tauri::AppHandle, light: bool) {
+    let icon = if light { tauri::include_image!("../../assets/icons/cynix-light.png") } else { tauri::include_image!("../../assets/icons/cynix-dark.png") };
+    for w in app.webview_windows().values() {
+        let _ = w.set_icon(icon.clone());
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(e) = desktop::install(Some(light)) {
+        eprintln!("ярлык не обновлён: {e}");
+    }
+}
+
 fn shutdown(st: &State) {
     if let Ok(mut w) = st.wallet.lock()
         && let Some((w, _)) = w.take()
@@ -264,6 +281,11 @@ fn allow_camera(app: &tauri::App) {
 }
 
 fn main() {
+    // Ярлык — до окна: рабочий стол должен узнать программу, когда окно появится.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = desktop::install(None) {
+        eprintln!("ярлык не создан: {e}");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let bin = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
     let (core, error) = match Core::start(&args, bin, &mut |m| eprintln!("{m}")) {
@@ -285,7 +307,7 @@ fn main() {
                 let _ = main.show();
             }
         })
-        .invoke_handler(tauri::generate_handler![call, info, wallet_open, wallet_remember, mini, node_on, node_auto, background])
+        .invoke_handler(tauri::generate_handler![call, info, wallet_open, wallet_remember, mini, node_on, node_auto, background, app_icon])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             eprintln!("окно не открылось: {e}");

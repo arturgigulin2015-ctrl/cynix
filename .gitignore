@@ -6,5 +6,7 @@
 /data/
 .claude/settings.local.json
 # проверки только для разработки — не в GitHub
-/starttest.sh
+/scripts/starttest.sh
 /results/
+# готовые сборки (scripts/release.sh)
+/dist/

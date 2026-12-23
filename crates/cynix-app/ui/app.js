@@ -127,7 +127,13 @@ const S = {
     recent: [], histErr: '', histHeight: 0,
 };
 // ---------- тема ----------
-function setTheme(t) { document.body.classList.remove('dark', 'light'); document.body.classList.add(t); localStorage.setItem('theme', t); }
+/** Тема окна; вместе с ней меняется и значок программы (`app_icon`, J-129). */
+function setTheme(t) {
+    document.body.classList.remove('dark', 'light');
+    document.body.classList.add(t);
+    localStorage.setItem('theme', t);
+    invoke('app_icon', { light: t === 'light' }).catch(() => { });
+}
 setTheme(localStorage.getItem('theme') || 'dark');
 // ---------- вход ----------
 function lockBox(html) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}</div>`; addEyes($('lock')); }

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Готовые сборки: Linux x86_64, Linux ARM (aarch64), Windows x86_64 — J-078.
 # Нужны: cargo-zigbuild и zig (pip install ziglang), цели rustup из списка ниже.
-# ./scripts/release.sh <папка-клона-cynix-releases> [windows|linux-x64|linux-arm64 …] — без списка все три.
+# ./scripts/release.sh [папка [windows|linux-x64|linux-arm64 …]] — без папки — dist/ (не в git), без списка все три.
+# Чтобы выложить: папка — клон cynix-releases.
 # Отдельно: scripts/build-windows.sh, build-linux-x64.sh, build-linux-arm64.sh.
 # Собираются только программы для людей (не симулятор и не тесты). Библиотеки (crates) cargo
 # скачивает один раз и компилирует под каждую систему сам — внутрь программ, людям качать нечего.
 set -euo pipefail
-OUT=${1:?папка клона cynix-releases}
-shift
+cd "$(dirname "$(readlink -f "$0")")/.."
+OUT=$(realpath -m "${1:-dist}")
+shift || true
 WANT=${*:-windows linux-x64 linux-arm64}
 V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 BINS="nxc-launcher nxc-node nxc-wallet nxc-miner nxc-stratum"
@@ -21,7 +23,8 @@ build() {
   for b in $BINS; do cp "target/$2/release/$b$5" "$d/programs/"; done
   cp "target/$2/release/cynix$5" "$d/$3$5"; cp LICENSE "$d/LICENSE.txt"; echo "$V" > "$d/programs/version.txt"
   # Окно (Tauri) собирается только здесь же, на Linux x64: для Windows и ARM нужна их система.
-  # Окну нужна системная библиотека WebKitGTK 4.1 (есть в Ubuntu 22.04+ с рабочим столом).
+  # Окну нужны WebKitGTK 4.1 и glibc 2.39 (Ubuntu 24.04+, Debian 13+): собирается на этой машине.
+  # Ярлык в меню приложений окно создаёт само при первом запуске (J-129).
   if [ "$4" = "Linux-x64" ]; then
     cargo build --release -p cynix-app
     cp target/release/cynix-app "$d/programs/"
