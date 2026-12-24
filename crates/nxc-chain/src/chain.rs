@@ -165,6 +165,10 @@ struct Entry {
     difficulty: [u128; 2],
     /// Вес цепи от genesis до этого блока включительно.
     work: u128,
+    /// Обычных блоков от genesis (он — 0) до этого включительно: лёгкие не считаются (J-144).
+    regular: u64,
+    /// Метки последнего и предпоследнего обычных блоков до этого включительно.
+    last: [u64; 2],
 }
 
 pub struct Chain {
@@ -172,6 +176,9 @@ pub struct Chain {
     entries: HashMap<Hash, Entry>,
     /// Основная цепь: хеш блока на каждой высоте.
     main: Vec<Hash>,
+    /// Высота каждого обычного блока основной цепи: `turns[n]` — n-го. По номеру `n`, а не по высоте,
+    /// идут очередь алгоритмов, созревание, эпохи и сроки: лёгкие блоки их не двигают (SPEC 3.7, J-144).
+    turns: Vec<u64>,
     /// Поле `version` каждого блока основной цепи — для подсчёта голосов (SPEC 12): окно голосования
     /// длиннее окна хранения блоков. У лёгкого блока — 0: он не голосует.
     votes: Vec<u32>,
@@ -299,8 +306,8 @@ impl Chain {
         let mempool = Mempool::new(p.mempool_max_bytes);
         let mut entries = HashMap::new();
         let stored_bytes = genesis.size();
-        entries.insert(id, Entry { block: genesis, height: 0, difficulty: d, work: block_weight(d[0], d[1]) });
-        Self { p, entries, main: vec![id], votes: vec![BLOCK_FORMAT << 24], vote_no: HashSet::new(), undo: VecDeque::new(), state, mempool, invalid: HashSet::new(), archive: false, stored_bytes, pow: None }
+        entries.insert(id, Entry { block: genesis, height: 0, difficulty: d, work: block_weight(d[0], d[1]), regular: 0, last: [genesis_time; 2] });
+        Self { p, entries, main: vec![id], turns: vec![0], votes: vec![BLOCK_FORMAT << 24], vote_no: HashSet::new(), undo: VecDeque::new(), state, mempool, invalid: HashSet::new(), archive: false, stored_bytes, pow: None }
     }
 
     /// Подключить проверку работы майнера.
@@ -386,6 +393,33 @@ impl Chain {
         out
     }
 
+    /// Номер последнего обычного блока основной цепи (лёгкие не считаются).
+    pub fn regular(&self) -> u64 {
+        self.turns.len() as u64 - 1
+    }
+
+    /// Метка последнего обычного блока: от неё идёт срок запасного выхода (SPEC 3.2).
+    pub fn regular_time(&self) -> u64 {
+        self.entries[&self.tip()].last[0]
+    }
+
+    /// Высота обычного блока номер `n`; будущего — самая ранняя возможная. Для показа людям.
+    pub fn height_of(&self, n: u64) -> u64 {
+        self.turns.get(n as usize).copied().unwrap_or_else(|| self.height() + (n - self.regular()))
+    }
+
+    /// Запись блока, чей родитель уже известен.
+    fn entry(&self, block: Block, difficulty: [u128; 2], work: u128) -> Entry {
+        let (h, light) = (&block.header, block.header.algo == LIGHT_ALGO);
+        let (regular, last) = match self.entries.get(&h.prev_hash) {
+            Some(p) if light => (p.regular, p.last),
+            Some(p) => (p.regular + 1, [h.timestamp, p.last[0]]),
+            // Самый старый блок с диска: родителя в памяти нет, номер — по всей цепи.
+            None => (self.turns.partition_point(|t| *t <= h.height) as u64 - 1, [h.timestamp, h.timestamp.saturating_sub(self.p.block_time_secs)]),
+        };
+        Entry { height: h.height, block, difficulty, work, regular, last }
+    }
+
     pub fn height(&self) -> u64 {
         self.main.len() as u64 - 1
     }
@@ -436,11 +470,14 @@ impl Chain {
             return Err("снимок выше цепи".into());
         }
         c.votes = votes.get(..=sh).ok_or("нет голосов старых блоков")?.to_vec();
+        let turns = |v: &[u32]| (0u64..).zip(v).filter(|(_, v)| **v != 0).map(|(h, _)| h).collect::<Vec<u64>>();
+        c.turns = turns(votes);
         for (block, difficulty, work) in recent {
-            let height = block.header.height;
             c.stored_bytes += block.size();
-            c.entries.insert(block.hash(), Entry { block, height, difficulty, work });
+            let e = c.entry(block, difficulty, work);
+            c.entries.insert(e.block.hash(), e);
         }
+        c.turns = turns(&c.votes);
         let root = c.entries.get(&ids[sh]).map(|e| e.block.header.state_root).ok_or("нет блока снимка")?;
         c.state = state;
         if c.state.root() != root {
@@ -504,16 +541,20 @@ impl Chain {
         let need = usize::try_from(self.p.lwma_window).unwrap_or(usize::MAX);
         let mut samples: [Vec<LwmaSample>; 2] = [Vec::new(), Vec::new()];
         let mut cur = *parent;
-        loop {
-            let e = &self.entries[&cur];
-            if e.height == 0 || (samples[0].len() >= need && samples[1].len() >= need) {
+        while let Some(e) = self.entries.get(&cur).filter(|e| e.regular > 0) {
+            if samples[0].len() >= need && samples[1].len() >= need {
                 break;
             }
             let h = &e.block.header;
-            let ph = self.header_of(&h.prev_hash);
-            let gp = (e.height >= 2).then(|| h.timestamp - self.header_of(&ph.prev_hash).timestamp);
+            // Лёгкий блок — не работа майнеров: LWMA его не видит, время идёт от прошлого обычного (J-144).
+            if h.algo == LIGHT_ALGO {
+                cur = h.prev_hash;
+                continue;
+            }
+            let Some(parent) = self.entries.get(&h.prev_hash) else { break };
+            let gp = (e.regular >= 2).then(|| h.timestamp - parent.last[1]);
             let algo = if h.algo == 0 { Algo::RandomX } else { Algo::KawPow };
-            let solvetime = lwma_solvetime(&self.p, Algo::assigned(e.height), algo, h.timestamp - ph.timestamp, gp);
+            let solvetime = lwma_solvetime(&self.p, Algo::assigned(e.regular), algo, h.timestamp - parent.last[0], gp);
             samples[algo as usize].push(LwmaSample { solvetime, difficulty: e.difficulty[algo as usize] });
             cur = h.prev_hash;
         }
@@ -562,7 +603,7 @@ impl Chain {
         };
         check_timestamp(&self.p, h.timestamp, parent_time, self.median_time_after(&h.prev_hash), now)
             .map_err(BlockError::Timestamp)?;
-        check_algo(&self.p, Algo::assigned(h.height), algo, h.timestamp - parent_time).map_err(BlockError::Algo)?;
+        check_algo(&self.p, Algo::assigned(parent.regular + 1), algo, h.timestamp - parent.last[0]).map_err(BlockError::Algo)?;
         let d = self.difficulties_after(&h.prev_hash);
         if h.target_rx != target_from_difficulty(d[0]) || h.target_kp != target_from_difficulty(d[1]) {
             return Err(BlockError::BadTarget);
@@ -684,26 +725,40 @@ impl Chain {
 
     /// Залог, который нужен для регистрации узла в следующем блоке (для показа в кошельке и окне).
     pub fn next_bond(&self) -> u64 {
-        self.bond_at(self.height() + 1)
+        self.bond_at(self.regular() + 1)
     }
 
     /// Вызов проверки хранения узла в эпохе: (высота блока вызова, зерно). Нужен 1-й блок
     /// эпохи в основной цепи. `None` — блока ещё нет или истории мало.
     pub fn node_challenge(&self, epoch: u64, node_key: &PublicKey) -> Option<(u64, Hash)> {
         let start = epoch * self.p.node_epoch;
-        let (lo, hi) = proof_heights(&self.p, start)?;
+        let (mut lo, hi) = proof_heights(&self.p, start)?;
+        // Окно хранения — в высотах, а лёгкие блоки его тоже занимают: берём запас на их наибольшее число.
+        if self.p.light_blocks {
+            let per_turn = self.p.block_time_secs / self.p.light_gap_secs.max(1) + 2;
+            let oldest = (self.turns.get(start as usize)? + per_turn * self.p.node_epoch).saturating_sub(self.p.history_keep_blocks);
+            lo = lo.max(self.turns.partition_point(|h| *h < oldest) as u64);
+            if lo > hi {
+                return None;
+            }
+        }
         // Что доказывать — из блока момента проверки: пока его нет, ответ не подготовить (J-118).
-        let seed = hash_parts(&[&self.main_id(self.node_call(epoch, node_key)?)?, node_key]);
-        Some((lo + u64_at(&seed, 0) % (hi - lo + 1), seed))
+        let seed = hash_parts(&[&self.turn_id(self.node_call(epoch, node_key)?)?, node_key]);
+        Some((*self.turns.get((lo + u64_at(&seed, 0) % (hi - lo + 1)) as usize)?, seed))
     }
 
-    /// Момент проверки узла в эпохе (J-118): высота из хеша первого блока эпохи и ключа узла —
+    /// Хеш обычного блока номер `n` основной цепи.
+    fn turn_id(&self, n: u64) -> Option<Hash> {
+        self.main_id(*self.turns.get(n as usize)?)
+    }
+
+    /// Момент проверки узла в эпохе (J-118): номер обычного блока из хеша первого блока эпохи и ключа узла —
     /// до этого блока его не знает никто, и у каждого узла он свой. Что доказывать — из хеша
     /// самого блока момента, поэтому ответ — в следующих `proof_window` блоках после него.
     pub fn node_call(&self, epoch: u64, node_key: &PublicKey) -> Option<u64> {
         let start = epoch * self.p.node_epoch;
         let span = self.p.node_epoch.saturating_sub(self.p.proof_window + 1).max(1);
-        let seed = hash_parts(&[b"call", &self.main_id(start)?, node_key]);
+        let seed = hash_parts(&[b"call", &self.turn_id(start)?, node_key]);
         Some(start + 1 + u64_at(&seed, 0) % span)
     }
 
@@ -1060,7 +1115,8 @@ impl Chain {
     }
 
     fn apply_inner(&mut self, b: &Block, check_root: bool) -> Result<(), BlockError> {
-        let height = b.header.height;
+        // Сроки и эпохи — по номеру обычного блока: у лёгкого — номер обычного, который будет следующим (J-144).
+        let height = self.regular() + 1;
         let mut g = self.state.globals;
         let circ = g.circulating;
         let fund = self.p.fund_at(height);
@@ -1072,7 +1128,7 @@ impl Chain {
         let Some(Tx::Coinbase { chain_id, height: cb_height, to: miner, amount }) = b.txs.first() else {
             return Err(BlockError::NoCoinbase);
         };
-        if *chain_id != self.p.chain_id || *cb_height != height {
+        if *chain_id != self.p.chain_id || *cb_height != b.header.height {
             return Err(BlockError::BadCoinbase);
         }
         let mut fees = 0u64;
@@ -1148,6 +1204,9 @@ impl Chain {
         let undo = self.apply(&block, true)?;
         self.main.push(id);
         self.votes.push(vote_field(&block.header));
+        if block.header.algo != LIGHT_ALGO {
+            self.turns.push(block.header.height);
+        }
         self.undo.push_back(undo);
         while self.undo.len() as u64 > self.p.max_reorg_depth + 1 {
             self.undo.pop_front();
@@ -1161,7 +1220,7 @@ impl Chain {
             }
         }
         // Замок просрочен или исчез при смене ветки: забрать уже нельзя, а номер в очереди занят.
-        let height = self.height() + 1;
+        let height = self.regular() + 1;
         let dead: Vec<Hash> = self.mempool.by_priority()
             .filter(|(_, t)| matches!(t, Tx::Node(n) if matches!(n.op, NodeOp::LockClaim { .. }) && self.check_node(n, height).is_err()))
             .map(|(_, t)| t.id())
@@ -1204,6 +1263,9 @@ impl Chain {
     fn disconnect(&mut self) -> Hash {
         let id = self.main.pop().expect("genesis не отменяется");
         self.votes.pop();
+        while self.turns.last().is_some_and(|h| *h >= self.main.len() as u64) {
+            self.turns.pop();
+        }
         let undo = self.undo.pop_back().expect("отмена есть: глубже max_reorg_depth не откатываем");
         self.state.revert(undo);
         id
@@ -1238,9 +1300,9 @@ impl Chain {
         let parent = block.header.prev_hash;
         // Лёгкий блок ничего не весит (SPEC 3.7): в выборе ветки не участвует.
         let work = if block.header.algo == LIGHT_ALGO { self.entries[&parent].work } else { add_weight(self.entries[&parent].work, block_weight(d[0], d[1])) };
-        let height = block.header.height;
         self.stored_bytes += block.size();
-        self.entries.insert(id, Entry { block, height, difficulty: d, work });
+        let e = self.entry(block, d, work);
+        self.entries.insert(id, e);
 
         let tip = self.tip();
         if parent == tip {
@@ -1338,7 +1400,7 @@ impl Chain {
                 return Err(TxError::NonceTooFar);
             }
         }
-        let height = self.height() + 1;
+        let height = self.regular() + 1;
         if let Tx::Node(n) = &tx {
             self.check_node(n, height).map_err(TxError::Node)?;
         }
@@ -1403,7 +1465,7 @@ impl Chain {
     /// Ответ на проверку хранения для узла `node` в эпохе следующего блока — узел собирает
     /// его сам из своих блоков. `None` — сейчас не нужен (не в реестре, уже ответил, вне окна).
     pub fn storage_proof(&self, node: &Keypair) -> Option<NodeTx> {
-        let (key, height) = (node.public(), self.height() + 1);
+        let (key, height) = (node.public(), self.regular() + 1);
         let epoch = height / self.p.node_epoch;
         let e = self.state.node(&key)?;
         let call = self.node_call(epoch, &key)?;
@@ -1544,10 +1606,10 @@ impl Chain {
         Ok(d)
     }
 
-    /// Лёгкий блок: переводы с доплатой, вся комиссия сжигается, награды нет; созревание
-    /// и конец эпохи узлов — как у обычного блока той же высоты.
+    /// Лёгкий блок: переводы с доплатой, вся комиссия сжигается, награды нет. Созревание, эпохи
+    /// и сроки не двигает (J-144): иначе дешёвые блоки отбирали бы у узлов время ответить.
     fn apply_light(&mut self, b: &Block, check_root: bool) -> Result<(), BlockError> {
-        let height = b.header.height;
+        let height = self.regular() + 1;
         let mut g = self.state.globals;
         let circ = g.circulating;
         let mut fees = 0u64;
@@ -1570,21 +1632,10 @@ impl Chain {
             }
             fees = fees.checked_add(fee).ok_or(BlockError::Overflow)?;
         }
-        let (epoch, _, _) = payout(&self.p, &g, height, 0);
-        g.epoch_reward = epoch;
         g.circulating = circ.checked_sub(fees).ok_or(BlockError::Overflow)?;
         g.burned_total += fees;
         self.state.set_globals(g);
-        if height % self.p.node_epoch == self.p.node_epoch - 1 {
-            self.end_node_epoch(height)?;
-        }
-        self.expire_offers(height)?;
         self.expire_locks()?;
-        for (addr, amount) in self.state.take_matured(height + 1) {
-            let mut a = self.state.account(&addr);
-            a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
-            self.state.set_account(addr, a);
-        }
         if check_root && self.state.root() != b.header.state_root {
             return Err(BlockError::BadStateRoot);
         }
@@ -1593,10 +1644,11 @@ impl Chain {
 
     fn build_template(&mut self, miner: PublicKey, timestamp: u64, algo: Algo, with_nodes: bool, light: bool) -> Option<Block> {
         let tip = self.tip();
-        let height = self.height() + 1;
+        // `turn` — номер обычного блока (сроки, эпохи), `height` — место в цепи.
+        let (height, turn) = (self.height() + 1, self.regular() + 1);
         let d = self.difficulties_after(&tip);
         let circ = self.state.globals.circulating;
-        let bond = self.bond_at(height);
+        let bond = self.bond_at(turn);
 
         let mut budget = tx_budget(self.p.max_block_bytes);
         let mut accounts: HashMap<PublicKey, Account> = HashMap::new();
@@ -1649,7 +1701,7 @@ impl Chain {
                         // Голоса двух участников могут войти в один блок; два голоса одного — нет.
                         NodeOp::DealDone { offer, .. } => vec![hash_parts(&[b"vote", offer, &n.from])],
                     };
-                    if !(with_nodes || light) || self.check_node(n, height).is_err() || keys.iter().any(|k| touched_nodes.contains(k)) {
+                    if !(with_nodes || light) || self.check_node(n, turn).is_err() || keys.iter().any(|k| touched_nodes.contains(k)) {
                         break;
                     }
                     touched_nodes.extend(keys);
@@ -1673,8 +1725,8 @@ impl Chain {
             }
             picked
         } else {
-            let (_, r, f) = payout(&self.p, &self.state.globals, height, fees);
-            let from_fund = ceiling_fund_payment(&self.p, circ, self.state.account(&self.p.fund_at(height)).balance);
+            let (_, r, f) = payout(&self.p, &self.state.globals, turn, fees);
+            let from_fund = ceiling_fund_payment(&self.p, circ, self.state.account(&self.p.fund_at(turn)).balance);
             let mut txs = vec![Tx::Coinbase { chain_id: self.p.chain_id, height, to: miner, amount: r.miner + f.miner + from_fund }];
             txs.extend(picked);
             txs

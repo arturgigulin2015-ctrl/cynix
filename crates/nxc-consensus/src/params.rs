@@ -192,7 +192,7 @@ pub struct Params {
     /// Сложность не подстраивается: всегда `initial_difficulty` (только testnet — блоки у одного
     /// процессора идут ровно и часто; решение пользователя, J-059). В mainnet — LWMA.
     pub fixed_difficulty: bool,
-    /// ПРОЕКТ SPEC 3.7 — лёгкий блок перевода (J-065), только testnet для проверки.
+    /// Лёгкий блок перевода (SPEC 3.7, J-065, J-144): в mainnet и testnet включён.
     pub light_blocks: bool,
     /// Сложность лёгкого блока: ожидаемое число хешей BLAKE3.
     pub light_difficulty: u128,
@@ -425,14 +425,16 @@ pub const MAINNET: Params = Params {
     genesis_time: LAUNCH_NOT_SET,
     genesis_funds: &[],
     fixed_difficulty: false,
-    light_blocks: false,
-    light_difficulty: 0,
-    light_gap_secs: 0,
-    light_max_txs: 0,
-    light_surcharge: 0,
-    light_escalation_percent: 0,
-    light_max_per_sender: 0,
-    light_window_secs: 0,
+    // Мини-блок перевода: перевод проходит и без майнеров (решение пользователя, J-144).
+    light_blocks: true,
+    light_difficulty: 10_000_000,
+    light_gap_secs: 30,
+    light_max_txs: 50,
+    // Доплата — как минимальная комиссия; +10% за каждый свой быстрый перевод за 10 минут (J-066).
+    light_surcharge: COIN / 10_000,
+    light_escalation_percent: 10,
+    light_max_per_sender: 5,
+    light_window_secs: 600,
     light_claim: false,
     market_bond: 10 * COIN,
     market_bond_max: 300 * COIN,
@@ -544,8 +546,8 @@ pub const TESTNET: Params = Params {
     // Старт для одного процессора: RandomX лёгкий режим ~70 хеш/с (J-041), KawPoW ~160 хеш/с (J-042);
     // дальше сложность подстраивается, как в настоящей сети.
     initial_difficulty: [8_000, 20_000],
-    // 24.12.2026 21:00 UTC (23:00 у пользователя).
-    genesis_time: 1_798_146_000,
+    // 24.12.2026 21:05 UTC (23:05 у пользователя). Не ровно 21:00: сборка 0.5.0 с другими правилами останется в стороне.
+    genesis_time: 1_798_146_300,
     // Узел пользователя на сервере, всегда включён (J-054, J-055).
     seed_peers: &["92.5.151.79:9333"],
     // SLIP-44: 1 — общий coin_type тестовых сетей.
@@ -568,6 +570,8 @@ pub const REGTEST_POW_DIFFICULTY: u128 = 16;
 
 pub const REGTEST: Params = Params {
     name: "regtest",
+    // Проверки на одном компьютере сами выбирают, когда есть блок; мини-блоки проверяются отдельно.
+    light_blocks: false,
     chain_id: 3,
     vote_window: 144,
     vote_threshold: 108,
@@ -626,8 +630,10 @@ mod tests {
     #[test]
     fn testnet_rules_are_mainnet_rules() {
         let (t, m) = (&TESTNET, &MAINNET);
-        assert!(!t.fixed_difficulty && !t.light_blocks && t.genesis_funds.is_empty());
+        assert!(!t.fixed_difficulty && t.genesis_funds.is_empty());
         assert_eq!((t.coinbase_maturity, t.lock_margin_secs, t.bridge_confirmations), (m.coinbase_maturity, m.lock_margin_secs, m.bridge_confirmations));
+        assert!(m.light_blocks && t.light_blocks);
+        assert_eq!((t.light_difficulty, t.light_gap_secs, t.light_surcharge), (m.light_difficulty, m.light_gap_secs, m.light_surcharge));
         assert_ne!(t.chain_id, TRIAL.chain_id, "прежние переводы здесь не действуют");
     }
 

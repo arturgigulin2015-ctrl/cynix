@@ -522,7 +522,7 @@ impl Node {
             return;
         }
         let Some(t) = c.storage_proof(k) else { return };
-        let epoch = (h + 1) / self.p.node_epoch;
+        let epoch = (c.regular() + 1) / self.p.node_epoch;
         match c.add_tx(t.clone()) {
             Ok(_) => {
                 drop(c);
@@ -768,7 +768,8 @@ impl Node {
                             fee: c.suggested_fee(amount, 0),
                             height: c.height(),
                             maturing: c.state.maturing_for(&key),
-                            unlock: c.state.next_unlock_for(&key).unwrap_or(0),
+                            // Счёт созревания — по обычным блокам, человеку показываем высоту (J-144).
+                            unlock: c.state.next_unlock_for(&key).map_or(0, |n| c.height_of(n)),
                             light_fee: if self.p.light_blocks { c.light_fee(&key, amount, self.now()) } else { 0 },
                             confirmed: a.nonce,
                         }
@@ -826,7 +827,7 @@ impl Node {
                     // кошелёк показывает «ждёт блока», а принять их пока нельзя.
                     let items = {
                         let c = self.chain.lock().expect("цепь");
-                        let mut v: Vec<Vec<u8>> = c.state.offers().map(|(id, o)| [&id[..], &o.bytes()].concat()).collect();
+                        let mut v: Vec<Vec<u8>> = c.state.offers().map(|(id, o)| [&id[..], &nxc_state::Offer { expires: c.height_of(o.expires), ..o.clone() }.bytes()].concat()).collect();
                         for (_, t) in c.mempool.by_priority() {
                             if let Tx::Node(n) = t
                                 && let nxc_chain::NodeOp::OfferOpen { kind, amount, text } = &n.op
@@ -856,13 +857,14 @@ impl Node {
         let mut c = self.chain.lock().expect("цепь");
         let parent = c.tip_header().timestamp;
         let mut ts = if self.dev_clock { parent + self.p.block_time_secs } else { self.now().max(parent + 1) };
-        let mut algo = Algo::assigned(c.height() + 1);
+        let mut algo = Algo::assigned(c.regular() + 1);
+        let opens = c.regular_time() + self.p.fallback_after;
         if let Some(w) = want
             && w != algo
-            && self.now() >= parent + self.p.fallback_after
+            && self.now() >= opens
         {
             algo = w;
-            ts = ts.max(parent + self.p.fallback_after);
+            ts = ts.max(opens);
         }
         let tip = c.tip();
         let seed = c.rx_seed(&tip, c.height() + 1);
@@ -995,7 +997,7 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
         }
         "nodes" => {
             let c = node.chain.lock().expect("цепь");
-            let epoch = (c.height() + 1) / node.p.node_epoch;
+            let epoch = (c.regular() + 1) / node.p.node_epoch;
             let (mut total, mut proved, mut paid, mut free) = (0u64, 0u64, 0u64, 0u64);
             for (k, e) in c.state.nodes() {
                 total += 1;
@@ -1050,8 +1052,8 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
             match c.state.node(&key) {
                 None => r.bool("registered", false),
                 Some(e) => r
-                    .num("eligible_from", (e.registered_epoch + 1) * node.p.node_epoch)
-                    .num("call", c.node_call((height + 1) / node.p.node_epoch, &key).unwrap_or(0))
+                    .num("eligible_from", c.height_of((e.registered_epoch + 1) * node.p.node_epoch))
+                    .num("call", c.node_call((c.regular() + 1) / node.p.node_epoch, &key).map_or(0, |n| c.height_of(n)))
                     .bool("registered", true)
                     .num("bond", e.bond)
                     .str("bond_nxc", &nxc_consensus::amount::format_atoms(e.bond))
@@ -1152,7 +1154,7 @@ fn main() {
             let mut c = node.chain.lock().expect("цепь");
             fill::fill_mempool(&mut c, &node.p, round);
             let ts = c.tip_header().timestamp + node.p.block_time_secs;
-            let algo = Algo::assigned(c.height() + 1);
+            let algo = Algo::assigned(c.regular() + 1);
             c.template(hash(b"fill"), ts, algo).encode()
         };
         log(&format!("полный блок {}: {} КБ", round + 1, bytes.len() / 1_000));

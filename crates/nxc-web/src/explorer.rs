@@ -326,7 +326,7 @@ impl Explorer {
             .num("maturity", self.p.coinbase_maturity)
             .num("kawpow_difficulty", d)
             // С этого времени следующий блок можно искать любым алгоритмом (SPEC 3.2).
-            .num("any_algo_at", time + self.p.fallback_after)
+            .num("any_algo_at", i.rows.iter().rev().find(|r| r.algo != LIGHT_ALGO).map_or(self.p.genesis_time, |r| r.time) + self.p.fallback_after)
             .bool("phone_mining", d <= PHONE_MAX_DIFFICULTY)
     }
 

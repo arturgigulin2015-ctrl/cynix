@@ -15,9 +15,9 @@ fn key(i: u8) -> Keypair {
 
 /// Найти следующий блок: шаблон на вершине, метка = родитель + 120 с.
 fn next_block(c: &mut Chain, miner: PublicKey) -> Block {
-    let h = c.height() + 1;
     let ts = c.tip_header().timestamp + 120;
-    c.template(miner, ts, Algo::assigned(h))
+    let turn = c.regular() + 1;
+    c.template(miner, ts, Algo::assigned(turn))
 }
 
 fn mine(c: &mut Chain, miner: PublicKey, n: u64) -> Vec<Block> {
@@ -604,9 +604,68 @@ fn light_block_carries_transfer_with_zero_weight() {
     }
     let tpl = c3.light_template(ts).unwrap();
     assert_eq!(tpl.txs.len() as u64, p.light_max_per_sender, "в заготовке — не больше 5 от одного");
-    // В mainnet лёгких блоков нет.
-    let mut m = Chain::new(nxc_consensus::params::MAINNET.clone(), T0);
+    // Где лёгкие блоки выключены, их нет.
+    let mut m = Chain::new(REGTEST.clone(), T0);
     assert!(m.light_template(T0 + 30).is_none());
+}
+
+/// Регрессия J-144: лёгкие блоки не видны майнерам и срокам. Две цепи с одними метками обычных блоков,
+/// во второй между ними по два лёгких: сложности, очередь алгоритмов и созревание обязаны совпасть.
+#[test]
+fn light_blocks_do_not_move_difficulty_turns_or_maturity() {
+    let mut p = nxc_consensus::params::MAINNET.clone();
+    p.light_difficulty = 4;
+    p.initial_difficulty = [8_000, 20_000];
+    p.coinbase_maturity = 20;
+    p.node_epoch = 30;
+    p.genesis_funds = Box::leak(vec![(key(1).public(), 100 * nxc_consensus::amount::COIN)].into_boxed_slice());
+    let (mut plain, mut busy) = (Chain::new(p.clone(), T0), Chain::new(p.clone(), T0));
+    let light = |c: &mut Chain, ts: u64| {
+        let from = key(1);
+        let (nonce, fee) = (c.state.account(&from.public()).nonce, c.light_fee(&from.public(), 1_000, ts));
+        c.add_tx(Transfer::signed(&from, c.p.chain_id, nonce, fee, key(2).public(), 1_000, vec![])).unwrap();
+        let mut b = c.light_template(ts).unwrap();
+        while !c.light_pow_ok(&b.header) {
+            b.header.nonce += 1;
+        }
+        assert_eq!(c.submit(b, ts), Ok(Accepted::Extended));
+    };
+    let mut ts = T0;
+    for n in 1..=150u64 {
+        light(&mut busy, ts + 31);
+        light(&mut busy, ts + 62);
+        // Неровно: LWMA есть что менять. Каждый 40-й — запасной блок чужого алгоритма.
+        let spare = n % 40 == 0;
+        ts += if spare { p.fallback_after + 5 } else { 70 + n * 37 % 90 };
+        let algo = Algo::assigned(if spare { n + 1 } else { n });
+        for c in [&mut plain, &mut busy] {
+            let b = c.template(key(3).public(), ts, algo);
+            assert_eq!(c.submit(b, ts), Ok(Accepted::Extended), "блок {n}");
+        }
+        assert_eq!(plain.difficulties_after(&plain.tip()), busy.difficulties_after(&busy.tip()), "сложность после {n}");
+        assert_eq!(plain.state.maturing_for(&key(3).public()), busy.state.maturing_for(&key(3).public()), "созревание после {n}");
+        assert_eq!((plain.regular(), busy.regular(), busy.height()), (n, n, 3 * n));
+    }
+    assert_ne!(plain.difficulties_after(&plain.tip()), p.initial_difficulty, "LWMA работала");
+    // Перезапуск с диска, когда часть блоков уже удалена из памяти.
+    let (sh, bytes) = busy.snapshot();
+    let ids: Vec<_> = (0..=busy.height()).map(|h| busy.main_id(h).unwrap()).collect();
+    let votes: Vec<_> = (0..=busy.height()).map(|h| busy.vote_at(h).unwrap()).collect();
+    let recent: Vec<_> = (20..=busy.height()).filter_map(|h| busy.record(h)).map(|(b, d, w)| (b.clone(), d, w)).collect();
+    let mut r = Chain::restore(p, T0, &ids, &votes, recent, sh, nxc_state::State::decode(&bytes).unwrap()).unwrap();
+    assert_eq!((r.regular(), r.regular_time(), r.height_of(151)), (150, busy.regular_time(), 451));
+    // Смена ветки: два обычных блока поверх предпоследнего вытесняют обычный с лёгкими.
+    let mut other = Chain::new(busy.p.clone(), T0);
+    let all: Vec<Block> = (1..=busy.height()).map(|h| busy.block_at(h).unwrap().clone()).collect();
+    for b in &all[..all.len() - 3] {
+        assert_eq!(other.submit(b.clone(), b.header.timestamp), Ok(Accepted::Extended));
+    }
+    for b in mine(&mut other, key(4).public(), 2) {
+        r.submit(b, ts + 1_000).unwrap();
+    }
+    assert_eq!((r.tip(), r.regular(), r.height()), (other.tip(), 151, 449));
+    assert_eq!(r.state.root(), other.state.root());
+    assert_eq!(r.difficulties_after(&r.tip()), other.difficulties_after(&other.tip()));
 }
 
 /// У потолка 50.1 млн новых монет нет — майнеру 0.4 NXC платит фонд; монет не прибавляется (J-075).
