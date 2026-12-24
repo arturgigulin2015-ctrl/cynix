@@ -17,10 +17,15 @@
 
 pub mod kawpow;
 
-use std::sync::{Arc, Mutex, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 
-use nxc_chain::{Header, Pow};
+use nxc_chain::Header;
+#[cfg(not(target_arch = "wasm32"))]
+use nxc_chain::Pow;
 use nxc_crypto::{Hash, hash};
+#[cfg(not(target_arch = "wasm32"))]
 use randomx_rs::{RandomXCache, RandomXFlag, RandomXVM};
 
 /// Хеш подходит: как число (старший байт первый) не больше target.
@@ -28,24 +33,29 @@ pub fn meets_target(hash: &Hash, target: &[u8; 32]) -> bool {
     hash <= target
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Job {
     key: Vec<u8>,
     inputs: Vec<Vec<u8>>,
     reply: mpsc::Sender<Vec<Hash>>,
 }
 
+/// В браузере (wasm32) RandomX нет: библиотека на C++ (J-142); там только KawPoW.
 /// Ручка RandomX: клонируется и передаётся между потоками; сама библиотека — в своём потоке.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct RandomX {
     jobs: mpsc::Sender<Job>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for RandomX {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RandomX {
     pub fn new() -> Self {
         let (jobs, rx) = mpsc::channel::<Job>();
@@ -134,12 +144,14 @@ impl KawPow {
 }
 
 /// Проверка работы обоих алгоритмов — её цепь получает через `set_pow`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
 pub struct Pows {
     pub rx: RandomX,
     pub kp: KawPow,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Pow for Pows {
     fn check(&self, h: &Header, seed: &Hash) -> bool {
         match h.algo {

@@ -1,0 +1,27 @@
+/* Кошелёк на сайте: поверх style.css программы. Узкий экран — меню внизу, как в приложениях телефона. */
+.weblogo{display:flex;align-items:center;justify-content:center;gap:10px;font-size:18px;margin-bottom:16px}.weblogo img{width:36px;height:36px}
+.gh:disabled{opacity:.45;cursor:default}
+a.link{text-decoration:none}
+@media (max-width:720px){
+ body{font-size:15px;height:100dvh}
+ #root{display:flex;flex-direction:column;height:100dvh}
+ .side{display:contents}
+ .who{order:0;margin:0;padding:8px 14px;background:var(--side);border-bottom:1px solid var(--line)}
+ .who .mini{display:none}
+ .main{order:1;flex:1}
+ .page{padding:12px}
+ .bar{padding:5px 14px;justify-content:center}
+ nav{order:2;flex:none;flex-direction:row;margin:0;gap:0;background:var(--side);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+ .it{flex:1;flex-direction:column;gap:3px;padding:8px 2px;font-size:11px;border-radius:0;justify-content:center}
+ .it.on{background:none}.it.on::before{display:none}
+ .it .cnt{position:absolute;top:3px;left:calc(50% + 8px);margin:0}
+ /* Меньше 16px — iPhone сам увеличивает страницу при вводе. */
+ .inp{font-size:16px}
+ .btn,.gh{padding:11px 15px}
+ .big{font-size:32px}.hero{padding:18px 12px}.pill{padding:12px 18px}
+ .veil{overflow:auto}.box,.box.wide{width:min(400px,calc(100vw - 24px))!important;box-sizing:border-box;max-height:calc(100dvh - 24px);overflow:auto}
+ .card>.h,.card .ctitle{flex-wrap:wrap;gap:8px}.card .h .gh,.card .h .btn,.ctitle .gh,.ctitle .btn{padding:9px 12px;font-size:14px}
+ .words{grid-template-columns:repeat(2,1fr)}.words div{font-size:15px}
+ .toast{left:14px;right:14px;bottom:84px}
+ .pop{left:8px;right:8px;width:auto}
+}

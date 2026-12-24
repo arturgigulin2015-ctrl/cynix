@@ -1,0 +1,8 @@
+/* Поверх style.css сайта с блоками. */
+.narrow{max-width:560px}.center{text-align:center;padding:26px 18px}.center h1{justify-content:center;margin:16px 0 6px}
+#go{width:112px;height:112px;border-radius:50%;border:3px solid var(--line);color:var(--mu);transition:.2s}#go svg{margin:auto}
+#go:hover{border-color:var(--ac)}.on #go{border-color:var(--ac);background:var(--acbg);color:var(--ac)}
+@media (prefers-reduced-motion:no-preference){.on #go svg{animation:dig 1s ease-in-out infinite alternate;transform-origin:30% 80%}@keyframes dig{to{transform:rotate(-18deg)}}}
+.stats3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}.stats3 .card{margin:0;padding:12px}.stats3 b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+label{display:block;color:var(--mu);font-size:13px;margin:0 0 6px}#addr{width:100%;padding:11px 12px;font-size:16px;margin-bottom:16px}#power{width:100%;padding:0;accent-color:var(--ac)}
+#log div{padding:7px 0;border-top:1px solid var(--line)}#log div:first-child{border:0}

@@ -182,7 +182,7 @@ fn simulate(p: &Params, sc: &Scenario, capacity: u64, budget: u64) -> (HashMap<C
             let fee = if class == Class::Spam { required * sc.spam_fee_multiple } else { required.max(hint) };
             let mut from = [0u8; 32];
             from[..8].copy_from_slice(&sender.to_le_bytes());
-            let tx = Transfer { chain_id: p.chain_id, from, nonce: 0, fee, to: [1; 32], amount, memo: vec![0; memo], signature: [0; 64] };
+            let tx = Transfer { chain_id: p.chain_id, from, nonce: 0, fee, to: [1; 32], amount, memo: vec![0; memo], auth: nxc_chain::Auth::Key([0; 64]) };
             let s = stats.get_mut(&class).expect("класс есть");
             s.sent += 1;
             match pool.insert(tx) {

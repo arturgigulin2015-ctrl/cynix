@@ -75,7 +75,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `unlock <пароль>` / `unlock2 <второй>` / `lock` | открыть ключ / убрать из памяти (файл «любой из двух паролей» — обычный `unlock`, J-115; файл «нужны оба»: на `unlock` ответ `second_password`, затем `unlock2`, J-109) | `address` / — |
 | `address` | адрес | `address` |
 | `balance` | баланс у узла | `balance`, `nonce`, `height` |
-| `history [ниже высоты] [сколько]` | свои операции от новых к старым (J-093) | `items`: [{`kind` (in/out/self/reward/node_*/offer_*/deal_done), `amount_nxc`, `fee_nxc`, `peer`, `height` (0 — ждёт блока), `time`, `pending`, `maturing`, `tx`, `count` (наград подряд в строке, J-094), `from_height`}], `next` (откуда листать дальше, 0 — всё), `height`; ошибка `node_old` — узел старый |
+| `history [ниже высоты] [сколько] [адрес]` | свои операции от новых к старым (J-093) | `items`: [{`kind` (in/out/self/reward/node_*/offer_*/deal_done/lock_out/lock_in/lock_claim/lock_taken), `amount_nxc`, `fee_nxc`, `peer`, `height` (0 — ждёт блока), `time`, `pending`, `maturing`, `tx`, `count` (наград подряд в строке, J-094), `from_height`}], `next` (откуда листать дальше, 0 — всё), `height`; ошибка `node_old` — узел старый |
 | `fee <адрес> <сумма>` | сколько будет стоить перевод — до отправки | `fee`, `balance` |
 | `send <адрес> <сумма> [комиссия]` | перевод | `tx`, `amount`, `fee` |
 | `node_register [свой адрес [адрес выплат]]` | регистрация «держателя сети» на адрес этого кошелька (J-107), залог 10 наград за блок | — |
@@ -89,6 +89,17 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `market` | предложения и сделки рынка (SPEC 4.5) | `offers`: [{`id`, `kind`, `amount_nxc`, `bond_nxc`, `text`, `owner`, `taken`, `role`, `blocks_left`, `vote_owner`, `vote_taker`, `pending`, `secs_left`, `online`}], `height`; чужие непринятые предложения продавцов не в сети не показываются (J-091) |
 | `offer_open sell\|buy <сумма> [текст]` / `offer_cancel <id>` / `offer_take <id>` / `deal_done <id> <сколько>` | открыть, снять, принять, согласие закрыть | `offer`, `fee` |
 | `chat_send <id> <текст>` / `chat_read <id>` | чат сделки (шифр, на узлах до 7 дней, J-127) | `peer_online` (ключ собеседника есть — писать можно, даже если он не в сети), `messages`: [{`from`: me/peer, `text`, `time` unix}], `my_bytes` (размер моей переписки), `keep_secs` (сколько узлы хранят мои сообщения при таком размере). Ошибка `not_stored` — слишком часто (20 в минуту) или неверные часы |
+| `multi_create <M> <адрес,адрес,…> [имя]` / `multi_remove <счёт>` | счёт с несколькими подписями (SPEC 2.5): добавить в список / убрать (деньги остаются) | `address` / — |
+| `multi_list` | счета этого кошелька и запросы на подпись | `items`: [{`address`, `name`, `saved` (false — создал другой участник), `need`, `members`, `balance_nxc`, `requests`: [{`id`, `to`, `amount_nxc`, `fee_nxc`, `signed`, `signers`, `signed_by_me`, `ready`, `time`, `expires`}]}] |
+| `multi_fee <счёт> <кому> <сумма>` / `multi_pay …` / `multi_sign <запрос>` | комиссия / запрос с вашей подписью / подписать (хватило — уходит в сеть, до 10 мин) | `fee` / `id`, `signed`, `need`, `sent`, `how`, `seconds` |
+| `vault_create <4 или 1/2> <людей, 0 — без ограничения> [название]` | сейф, в который можно впускать людей (SPEC 2.6) | `address`, `fee` |
+| `vault_info <сейф>` / `vault_join <сейф> [имя]` | что это за сейф / попроситься | `name`, `rule`, `max`, `people`, `need`, `member` / — |
+| `vault_accept <сейф> <кто>` / `vault_kick <сейф> <кто>` | впустить / убрать: запрос или подпись под уже начатым | как у `multi_sign` |
+Такие сейфы тоже в `multi_list`: `open` = true, `rule`, `max`, `people`, `waiting` (вас ещё не впустили), `joins`: [{`key`, `name`, `time`}]; у запроса `act`: pay / add / remove. Перевод и подпись — `multi_pay`, `multi_sign`.
+| `locks` | замки на монеты: свои и для вас (SPEC 2.7) | `now` (время цепи), `items`: [{`id`, `role` (owner/to), `amount_nxc`, `peer`, `hash`, `until`, `secs_left`, `expired`, `secret` (только у своего, если его создал этот кошелёк)}] |
+| `lock_create <кому> <сумма> <24h или 90m> [хеш]` | запереть; без хеша секрет создаёт кошелёк | `id`, `hash`, `secret`, `until`, `fee`, `confirmed` (уже в блоке) |
+| `lock_claim <номер> <секрет> [now]` | забрать; `now` — даже у самого срока | `amount`, `fee`, `confirmed` |
+| `lock_secret <номер>` | секрет, которым забрали ваш замок | `secret`, `by` |
 | `sync_items` / `sync_import <n> <пароль>` | пришедшие новые кошельки / добавить (пароль от того кошелька) | `items` / `already`, `name`, `path` |
 Коды ошибок: `locked`, `bad_password`, `weak_password`, `file_exists`, `no_file`, `bad_words`, `bad_address`, `bad_amount`, `not_enough_funds`, `rejected` (узел не принял, причина в `text`), `node_offline`, `missing_arg`, `sync_off`, `no_answer`, `no_direct` (устройства не видят друг друга напрямую), `transfer`.
 
@@ -109,6 +120,9 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 | `status` | состояние узла | `network`, `height`, `tip`, `tip_time`, `peers`, `best_peer_height`, `syncing`, `mempool`, `nodes`, `uptime` |
 | `peers` | список пиров | `peers: [{addr, height, checked}]` |
 | `nodes` | «держатели сети» | `nodes` (всего), `paid_this_epoch` (получат выплату), `proved_this_epoch` (уже ответили), `epoch`, `bond`/`bond_nxc` (залог для регистрации сейчас), `epoch_blocks` (J-106), `free` (бесплатных узлов), `free_share` / `bond_share` (доли пула бесплатным и узлам с залогом, %, J-118) |
+| `status`, поля `update`, `update_at` | не отстала ли программа (SPEC 12.5) | `""` — нет; `voting` — сеть голосует за незнакомое обновление; `locked_in` — принято, действует с блока `update_at` |
+| `votes` | голосование майнеров (SPEC 12) | `items`: [{`name`, `state`: defined / started / locked_in / active / failed, `at` (начало, крайний срок или включение), `yes`, `blocks`, `percent`, `vote`}], `need_percent`, `window_end`, `height`, `block_time_secs` |
+| `vote <название> yes\|no` | голос этого узла, хранится между запусками | — |
 | `node_status [адрес]` | узел этого адреса (или ключа узла) — J-120 | `has_key` (узел отвечает на проверки этим ключом), `key_set`, `node_key`, `height`, `block_time_secs`, `pending` (оформляется — ждёт блока), `registered`, `eligible_from` (с какого блока начнёт получать), `call` (момент проверки в эти сутки), `bond` (`bond_nxc`), `free`, `missed`, `proved_this_epoch`, `payout` |
 | `watch <адрес>` / `unwatch <адрес>` / `notify on\|off\|status` | слежка за адресами и уведомления рабочего стола «пришло N NXC», «созрело N NXC» (J-122) | `notify`, `watched` |
 | `node_key <секрет>` / `node_key_off` | включить / выключить ответы на проверки ключом кошелька без перезапуска (J-120); секрет — от кошелька `node_secret` | `node_key` |
@@ -131,7 +145,7 @@ target/release/nxc-miner --app --net regtest --node 127.0.0.1:19501
 cargo build --release
 target/release/nxc-launcher
 ```
-Флаги: `--net regtest|testnet` (по умолчанию regtest), `--dir ПАПКА` (по умолчанию `~/.cynix/<сеть>`), `--peer host:port`, `--listen host:port`.
+Флаги: `--net testnet|mainnet|regtest` (по умолчанию — выбранная в окне, сначала testnet; J-132), `--dir ПАПКА` (по умолчанию `~/.cynix/<сеть>`), `--peer host:port`, `--listen host:port`.
 В папке: цепь (`chain/`), журналы программ (`node.log`, `miner.log`, `wallet.log`), кошелёк и `launcher.conf` (путь последнего кошелька).
 
 Экраны:

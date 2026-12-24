@@ -1,6 +1,7 @@
 //! Параметры сетей. Единственное место, где живут числа из SPEC.
 //! Код консенсуса не содержит «магических» констант — только поля `Params`.
 
+use crate::versionbits::Deployment;
 use crate::amount::COIN;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,12 +242,40 @@ pub struct Params {
     pub chat_closed_secs: u64,
     /// Узел хранит переписку не больше стольких участников (по одной на участника сделки).
     pub chat_sides: u64,
+    /// Запросы на подпись счёта с несколькими подписями (SPEC 2.5; правило узла): сколько хранить,
+    /// сколько открытых запросов у одного участника на один счёт и всего на узле.
+    pub multi_ttl_secs: u64,
+    pub multi_per_signer: u64,
+    pub multi_max: u64,
+    /// Сейф с меняющимся составом (SPEC 2.6): участников и подписей не больше, длина названия и имени в заявке.
+    pub vault_max_members: u64,
+    pub vault_max_sigs: u64,
+    pub vault_name_bytes: u64,
+    /// Заявок на вход в один сейф (правило узла); ещё столько же — от тех, у кого есть монеты.
+    pub vault_joins: u64,
+
+    // --- Замок на монеты, SPEC 2.7 ---
+    /// Меньше запереть нельзя: иначе состояние сети забили бы пустыми замками.
+    pub lock_min_amount: u64,
+    /// Самый долгий срок замка.
+    pub lock_max_secs: u64,
+    /// Просроченных замков возвращается за блок не больше: остальные — в следующих.
+    pub lock_expire_per_block: u64,
+    /// Правило кошелька: ближе к сроку секрет не раскрывать — блок может не успеть.
+    pub lock_margin_secs: u64,
+    /// Мост в Ethereum (docs/BRIDGE.md; правило моста, не сети): перевод на мост считается надёжным,
+    /// когда над ним столько обычных блоков (лёгкие не в счёт — их вес 0); меньше `bridge_min` — возврат.
+    pub bridge_confirmations: u64,
+    pub bridge_min: u64,
     pub devsync_ttl_secs: u64,
     pub devsync_item_bytes: u64,
     pub devsync_box_items: u64,
     pub devsync_boxes: u64,
     /// Монеты на счетах в genesis: (ключ, атомы). Только тестовые сети — для проверок
     /// людьми без майнинга (J-054). В mainnet пусто: все монеты — только майнингом.
+    /// Время начального блока. Блок обязан быть позже него и не впереди часов узла, поэтому до
+    /// этого времени в сети не может появиться ни одного блока: это и есть дата запуска.
+    pub genesis_time: u64,
     pub genesis_funds: &'static [([u8; 32], u64)],
     /// Адреса узлов для первого подключения («host:port»), если пиры не заданы вручную.
     /// Временно — пока нет автоматического поиска узлов (J-055).
@@ -256,7 +285,13 @@ pub struct Params {
     pub vote_window: u64,
     pub vote_threshold: u64,
     pub vote_lock_in_windows: u64,
+    /// Предложения, известные этой версии программы (SPEC 12.2). Завершённые не удалять, пока не
+    /// прошло `vote_lock_in_windows + 1` окон: иначе их бит покажется чужим обновлением.
+    pub deployments: &'static [Deployment],
 }
+
+/// Пробное голосование тестовых сетей: ничего не меняет, только показывает, что голосование работает (J-135).
+const TEST_VOTE: &[Deployment] = &[Deployment { name: "test-vote", bit: 0, start_height: 0, timeout_height: 262_800 }];
 
 impl Params {
     /// Сколько секунд узлы хранят сообщения участника сделки, если вся его переписка — `bytes` (J-127).
@@ -274,11 +309,28 @@ impl Params {
         *a == self.fund_address || (self.fund_switch_height > 0 && *a == self.fund_address_old)
     }
 
+    /// Сеть уже запущена к моменту `now` (секунды Unix).
+    pub const fn launched(&self, now: u64) -> bool {
+        now >= self.genesis_time
+    }
+
+    /// Назначенное время запуска; `None` — ещё не назначено.
+    pub const fn launch_time(&self) -> Option<u64> {
+        if self.genesis_time == LAUNCH_NOT_SET { None } else { Some(self.genesis_time) }
+    }
+
     /// Блоков в году при целевом времени блока.
     pub const fn blocks_per_year(&self) -> u64 {
         365 * 24 * 3600 / self.block_time_secs
     }
 }
+
+/// Дата запуска ещё не назначена (2096 год — заведомо не наступит случайно). Перед запуском
+/// заменить в `MAINNET.genesis_time`; что ещё для этого нужно — docs/LAUNCH.md.
+pub const LAUNCH_NOT_SET: u64 = 4_000_000_000;
+/// Заглушки фонда: ключей к ним нет ни у кого, монеты на них пропали бы.
+const NO_FUND: [u8; 32] = [0xF0; 32];
+const NO_FUND_OWNER: [u8; 32] = [0xF1; 32];
 
 pub const MAINNET: Params = Params {
     name: "mainnet",
@@ -315,10 +367,10 @@ pub const MAINNET: Params = Params {
     // В SPEC значения нет — решение агента (J-026): как в Bitcoin, ~300 полных блоков.
     mempool_max_bytes: 300_000_000,
     mempool_max_nonce_gap: 64,
-    fund_address: [0xF0; 32],
-    fund_owner: [0xF1; 32],
+    fund_address: NO_FUND,
+    fund_owner: NO_FUND_OWNER,
     fund_switch_height: 0,
-    fund_address_old: [0xF0; 32],
+    fund_address_old: NO_FUND,
     fund_node_share_bps: 100,
     min_bond: 10 * COIN,
     // 10 (J-107, решение пользователя): ~28 000 узлов при доходе 10% в год; было 100 — ~2 800 (J-025).
@@ -370,6 +422,7 @@ pub const MAINNET: Params = Params {
     max_difficulty: 1 << 96,
     // Заглушка до genesis: ≈ 10 кH/s RandomX и ≈ 100 MH/s KawPoW на 120 с.
     initial_difficulty: [1_200_000, 12_000_000_000],
+    genesis_time: LAUNCH_NOT_SET,
     genesis_funds: &[],
     fixed_difficulty: false,
     light_blocks: false,
@@ -396,6 +449,19 @@ pub const MAINNET: Params = Params {
     chat_future_secs: 120,
     chat_closed_secs: 3_600,
     chat_sides: 2_048,
+    multi_ttl_secs: 7 * 86_400,
+    multi_per_signer: 3,
+    multi_max: 2_048,
+    vault_max_members: 1_000,
+    vault_max_sigs: 100,
+    vault_name_bytes: 60,
+    vault_joins: 50,
+    lock_min_amount: COIN / 100,
+    lock_max_secs: 30 * 24 * 3_600,
+    lock_expire_per_block: 1_000,
+    lock_margin_secs: 1_800,
+    bridge_confirmations: 100, // глубже цепь не перестраивается (`max_reorg_depth`)
+    bridge_min: COIN,
     devsync_ttl_secs: 120,
     devsync_item_bytes: 512,
     devsync_box_items: 4,
@@ -404,20 +470,25 @@ pub const MAINNET: Params = Params {
     vote_window: 5040,
     vote_threshold: 4536,
     vote_lock_in_windows: 4,
+    deployments: &[],
 };
 
-/// Ключ тестового кошелька testnet (адрес M1DPQ2T6HTHC06UF6LTPDR9GP63T8L9D740YZFZLKCGEUXWQ245Z7S05S65U).
+/// Ключ общего тестового кошелька прежней testnet (адрес M1DPQ2T6HTHC06UF6LTPDR9GP63T8L9D740YZFZLKCGEUXWQ245Z7S05S65U).
 pub const TESTNET_FAUCET: [u8; 32] = [
     0x68, 0x40, 0xa5, 0xea, 0xeb, 0xbe, 0x1f, 0xae, 0x27, 0x5f, 0x58, 0x5a, 0x32, 0xa0, 0x3a, 0x8a, 0xcf, 0xf2, 0xb7, 0xd5, 0x79, 0x04, 0x91, 0x7e, 0xd8, 0x46,
     0x78, 0x67, 0x01, 0x55, 0xa0, 0xbd,
 ];
 
-pub const TESTNET: Params = Params {
-    name: "testnet",
+/// Не сеть, а набор правил для тестов: прежняя тестовая сеть с лёгкими блоками (проект SPEC 3.7),
+/// постоянной сложностью и монетами в genesis. Узлы её не запускают.
+pub const TRIAL: Params = Params {
+    name: "trial",
     chain_id: 2,
+    lock_margin_secs: 120,
     vote_window: 720,
     vote_threshold: 540,
     vote_lock_in_windows: 1,
+    deployments: TEST_VOTE,
     // Один процессор находит блок за ~2 мин: RandomX лёгкий режим ~70 хеш/с (J-041),
     // KawPoW проверочный код на процессоре ~160 хеш/с (J-042).
     initial_difficulty: [8_000, 20_000],
@@ -435,9 +506,11 @@ pub const TESTNET: Params = Params {
     light_surcharge: COIN / 10_000,
     light_escalation_percent: 10,
     light_max_per_sender: 5,
+    bridge_confirmations: 10,
     market_bond: COIN,
     light_window_secs: 600,
     // Тестовый кошелёк с монетами (J-054): слова выданы пользователю для проверок переводов.
+    genesis_time: 1_700_000_000,
     genesis_funds: &[(TESTNET_FAUCET, 10_000 * COIN)],
     // Узел пользователя на сервере, всегда включён (J-054, J-055).
     seed_peers: &["92.5.151.79:9333"],
@@ -458,6 +531,38 @@ pub const TESTNET: Params = Params {
     ..MAINNET
 };
 
+/// Тестовая сеть — репетиция настоящей (J-143): правила те же, начата заново 24.12.2026 с датой старта.
+/// Отличия: своё имя и номер, малая стартовая сложность, короткие окна голосования, адреса фонда.
+pub const TESTNET: Params = Params {
+    name: "testnet",
+    // 2 — прежняя тестовая сеть (до J-143): её узлы и переводы сюда не подходят.
+    chain_id: 4,
+    vote_window: 720,
+    vote_threshold: 540,
+    vote_lock_in_windows: 1,
+    deployments: TEST_VOTE,
+    // Старт для одного процессора: RandomX лёгкий режим ~70 хеш/с (J-041), KawPoW ~160 хеш/с (J-042);
+    // дальше сложность подстраивается, как в настоящей сети.
+    initial_difficulty: [8_000, 20_000],
+    // 24.12.2026 21:00 UTC (23:00 у пользователя).
+    genesis_time: 1_798_146_000,
+    // Узел пользователя на сервере, всегда включён (J-054, J-055).
+    seed_peers: &["92.5.151.79:9333"],
+    // SLIP-44: 1 — общий coin_type тестовых сетей.
+    wallet_coin_type: 1,
+    // Фонд testnet — кошелёк пользователя на 24 слова с двумя паролями (J-113).
+    fund_address: [
+        0xea, 0xfd, 0xe8, 0xe7, 0x05, 0x91, 0x00, 0x57, 0x42, 0xea, 0xf6, 0x2a, 0xcf, 0x94, 0x40, 0x30, 0xda, 0x2a, 0x9e, 0xc3, 0xe9, 0x9e, 0x40, 0xc2, 0x73, 0xca, 0x01, 0x51,
+        0xfc, 0xa9, 0x1c, 0x8b,
+    ],
+    // Личный адрес вывода из фонда testnet — кошелёк пользователя testarturwolet (J-113).
+    fund_owner: [
+        0xa9, 0xe0, 0x11, 0x35, 0xb7, 0xb4, 0x5f, 0xfe, 0x96, 0x1c, 0xe7, 0x0f, 0x25, 0xa0, 0x5e, 0x40, 0x15, 0xba, 0x45, 0x84, 0x6d, 0x9d, 0xf0, 0xb9, 0x13, 0x61, 0xbc, 0xb9,
+        0xe7, 0x1f, 0x42, 0xf0,
+    ],
+    ..MAINNET
+};
+
 /// Сложность RandomX в regtest с флагом узла `--pow`: блок за доли секунды, но с настоящей работой.
 pub const REGTEST_POW_DIFFICULTY: u128 = 16;
 
@@ -467,8 +572,11 @@ pub const REGTEST: Params = Params {
     vote_window: 144,
     vote_threshold: 108,
     vote_lock_in_windows: 1,
+    deployments: TEST_VOTE,
     check_pow: false,
+    genesis_time: 1_700_000_000,
     wallet_coin_type: 1,
+    bridge_confirmations: 3,
     ..MAINNET
 };
 
@@ -479,11 +587,11 @@ mod tests {
     #[test]
     fn mainnet_matches_spec() {
         assert_eq!(MAINNET.blocks_per_year(), 262_800);
-        // SPEC 4.5: рынок — залог 10 NXC (testnet 1), не больше 300; 500 байт; 2 предложения; 2 и 7 суток.
+        // SPEC 4.5: рынок — залог 10 NXC, не больше 300; 500 байт; 2 предложения; 2 и 7 суток.
         for p in [&MAINNET, &TESTNET, &REGTEST] {
             assert!(p.market_bond <= p.market_bond_max && p.market_bond_max == 300 * COIN);
         }
-        assert_eq!((MAINNET.market_bond, TESTNET.market_bond), (10 * COIN, COIN));
+        assert_eq!((MAINNET.market_bond, TESTNET.market_bond), (10 * COIN, 10 * COIN));
         assert_eq!((MAINNET.market_text_bytes, MAINNET.market_offers_per_wallet), (500, 2));
         assert_eq!((MAINNET.market_offer_blocks, MAINNET.market_deal_blocks), (2 * 720, 7 * 720));
         // SPEC 4.1: доли награды и комиссии не превышают 100%.
@@ -497,6 +605,30 @@ mod tests {
         // SPEC 12.6: 75% в тестовых сетях.
         assert_eq!(TESTNET.vote_threshold * 4, TESTNET.vote_window * 3);
         assert_eq!(REGTEST.vote_threshold * 4, REGTEST.vote_window * 3);
+    }
+
+    /// Защита от случайного запуска: назначить дату можно, только когда фонд — настоящий адрес
+    /// и есть узел для первого подключения (docs/LAUNCH.md).
+    #[test]
+    fn mainnet_date_needs_fund_and_seeds() {
+        let p = &MAINNET;
+        if p.launch_time().is_some() {
+            assert!(p.fund_address != NO_FUND && p.fund_owner != NO_FUND_OWNER, "адрес фонда — заглушка");
+            assert!(p.fund_address != TESTNET.fund_address && p.fund_owner != TESTNET.fund_owner, "адрес фонда — от тестовой сети");
+            assert!(!p.seed_peers.is_empty(), "нет узлов для первого подключения");
+        } else {
+            assert!(!p.launched(LAUNCH_NOT_SET - 1));
+        }
+        assert!(!TESTNET.launched(TESTNET.genesis_time - 1) && TESTNET.launched(TESTNET.genesis_time) && REGTEST.launched(1_700_000_000));
+    }
+
+    /// Неделя теста проверяет правила настоящей сети, а не похожие (J-143).
+    #[test]
+    fn testnet_rules_are_mainnet_rules() {
+        let (t, m) = (&TESTNET, &MAINNET);
+        assert!(!t.fixed_difficulty && !t.light_blocks && t.genesis_funds.is_empty());
+        assert_eq!((t.coinbase_maturity, t.lock_margin_secs, t.bridge_confirmations), (m.coinbase_maturity, m.lock_margin_secs, m.bridge_confirmations));
+        assert_ne!(t.chain_id, TRIAL.chain_id, "прежние переводы здесь не действуют");
     }
 
     #[test]

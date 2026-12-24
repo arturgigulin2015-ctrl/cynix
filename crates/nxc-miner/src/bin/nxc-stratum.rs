@@ -148,6 +148,9 @@ fn main() {
         Some("regtest") => REGTEST.clone(),
         _ => TESTNET.clone(),
     };
+    if let Some(text) = nxc_miner::not_launched(&p) {
+        fail(&text);
+    }
     let miner = parse_address(&need("--address")).unwrap_or_else(|| fail("адрес награды с ошибкой"));
     let node = TcpStream::connect(need("--node")).unwrap_or_else(|e| fail(&format!("узел недоступен: {e}")));
     let mut reader = BufReader::new(node.try_clone().unwrap_or_else(|e| fail(&e.to_string())));

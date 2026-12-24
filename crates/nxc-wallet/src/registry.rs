@@ -18,8 +18,7 @@ fn clean(s: &str) -> String {
 }
 
 pub fn load(list: &Path) -> Vec<Entry> {
-    std::fs::read_to_string(list)
-        .unwrap_or_default()
+    crate::sys::read_text(list)
         .lines()
         .filter_map(|l| {
             let mut f = l.splitn(4, '\t');
@@ -30,12 +29,7 @@ pub fn load(list: &Path) -> Vec<Entry> {
 
 pub fn save(list: &Path, entries: &[Entry]) -> std::io::Result<()> {
     let body: String = entries.iter().map(|e| format!("{}\t{}\t{}\t{}\n", clean(&e.name), e.address, if e.sync { 1 } else { 0 }, e.path.display())).collect();
-    if let Some(d) = list.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = list.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(tmp, list)
+    crate::sys::write(list, body.as_bytes())
 }
 
 /// Добавить кошелёк или обновить путь, если такой адрес уже есть. Возвращает номер (с 0).

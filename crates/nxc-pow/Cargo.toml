@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 nxc-crypto = { path = "../nxc-crypto" }
 nxc-chain = { path = "../nxc-chain" }
+
+# Библиотека на C++: в браузер не собирается, там только KawPoW (J-142).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 randomx-rs = "1.4"
 
 [lints]

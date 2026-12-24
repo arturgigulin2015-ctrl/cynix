@@ -45,6 +45,39 @@ impl Keypair {
     }
 }
 
+/// Эти 32 байта — открытый ключ Ed25519 (а не просто число).
+pub fn is_key(public: &PublicKey) -> bool {
+    VerifyingKey::from_bytes(public).is_ok()
+}
+
+/// Адрес счёта с несколькими подписями (SPEC 2.5): хеш числа нужных подписей и ключей участников.
+/// Берётся первый хеш, который **не** открытый ключ (подходит каждый второй): обычной подписью
+/// такой счёт не открыть никогда, даже квантовым компьютером — подбирать нечего.
+pub fn multi_address(need: u8, keys: &[PublicKey]) -> PublicKey {
+    let head = [need, keys.len() as u8];
+    let mut parts: Vec<&[u8]> = vec![b"cynix-multi", &head];
+    parts.extend(keys.iter().map(|k| &k[..]));
+    not_a_key(&hash_parts(&parts))
+}
+
+/// Первый хеш от `base`, который не является открытым ключом: адрес счёта без своего ключа.
+pub fn not_a_key(base: &Hash) -> PublicKey {
+    let mut n = 0u32;
+    loop {
+        let h = hash_parts(&[base, &n.to_le_bytes()]);
+        if !is_key(&h) {
+            return h;
+        }
+        n += 1;
+    }
+}
+
+/// SHA-256 — для замка на монеты (SPEC 2.7): тот же хеш умеют Bitcoin и Ethereum.
+pub fn sha256(data: &[u8]) -> Hash {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
 /// Проверка подписи. Неверный ключ, неверная подпись, «слабый» ключ — `false`.
 pub fn verify(public: &PublicKey, message: &[u8], signature: &SignatureBytes) -> bool {
     let Ok(key) = VerifyingKey::from_bytes(public) else { return false };

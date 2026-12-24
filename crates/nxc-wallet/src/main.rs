@@ -6,7 +6,7 @@
 //! nxc-wallet restore  --file W --words "…"               восстановить по словам
 //! nxc-wallet address  --file W
 //! nxc-wallet balance  --file W --node host:port [--socks 127.0.0.1:9050]
-//! nxc-wallet send     --file W --node host:port --to m1… --amount 1.5 [--fee 0.0001]
+//! nxc-wallet send     --file W --node host:port --to m1… --amount 1.5 [--fee 0.0001] [--memo "…"]
 //! nxc-wallet node-register --file W --node host:port --node-key m1… [--payout m1…]
 //! nxc-wallet node-exit     --file W --node host:port --node-key m1…
 //! nxc-wallet --app    --file W --node host:port         команды по строкам (docs/APP.md)
@@ -18,8 +18,6 @@
 //! без показа на экране; для скриптов и узла — переменная `NXC_WALLET_PASSWORD`.
 //! Старые открытые файлы читаются только в тестовых сетях.
 
-mod app_mode;
-
 use std::process::exit;
 
 use nxc_consensus::Params;
@@ -27,7 +25,7 @@ use nxc_consensus::amount::{format_atoms, parse_amount};
 use nxc_consensus::params::{REGTEST, TESTNET};
 use nxc_crypto::wallet_keys::{new_mnemonic, parse_address};
 use nxc_chain::NodeOp;
-use nxc_wallet::{NodeClient, Wallet, keystore, read_words};
+use nxc_wallet::{NodeClient, app_mode, Wallet, keystore, read_words};
 
 fn fail(msg: &str) -> ! {
     eprintln!("ошибка: {msg}");
@@ -170,11 +168,16 @@ fn main() {
             let amount = parse_amount(&need("--amount")).unwrap_or_else(|| fail("сумма непонятна (пример: 1.5)"));
             let mut n = node();
             let a = n.account(&w.public, amount).unwrap_or_else(|e| fail(&e.to_string()));
-            let fee = get("--fee").map_or(a.fee, |f| parse_amount(&f).unwrap_or_else(|| fail("комиссия непонятна")));
+            let memo = get("--memo").unwrap_or_default().into_bytes();
+            if memo.len() as u64 > p.max_memo_bytes {
+                fail(&format!("записка длиннее {} байт", p.max_memo_bytes));
+            }
+            let least = a.fee.max(nxc_consensus::fee::min_fee_for_size(&p, nxc_chain::tx::TRANSFER_BASE_BYTES + memo.len() as u64));
+            let fee = get("--fee").map_or(least, |f| parse_amount(&f).unwrap_or_else(|| fail("комиссия непонятна")));
             if amount.saturating_add(fee) > a.balance {
                 fail(&format!("не хватает: нужно {} + комиссия {}, есть {}", format_atoms(amount), format_atoms(fee), format_atoms(a.balance)));
             }
-            match n.send(w.transfer(&p, to, amount, fee, a.nonce)).unwrap_or_else(|e| fail(&e.to_string())) {
+            match n.send(w.transfer_memo(&p, to, amount, fee, a.nonce, memo)).unwrap_or_else(|e| fail(&e.to_string())) {
                 Ok(()) => println!("Отправлено {} NXC, комиссия {} NXC. Перевод ждёт блока.", format_atoms(amount), format_atoms(fee)),
                 Err(r) => fail(&format!("узел не принял перевод: {r}")),
             }

@@ -180,7 +180,7 @@ mod tests {
     use crate::tx::Transfer;
 
     fn tx(from: u8, nonce: u64, fee: u64) -> Transfer {
-        Transfer { chain_id: 1, from: [from; 32], nonce, fee, to: [0; 32], amount: 1, memo: vec![], signature: [0; 64] }
+        Transfer { chain_id: 1, from: [from; 32], nonce, fee, to: [0; 32], amount: 1, memo: vec![], auth: crate::Auth::Key([0; 64]) }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod chat;
+pub mod join;
 pub mod proto;
 
 use std::collections::HashSet;

@@ -148,7 +148,7 @@ impl Reply {
 /// Общие команды `version` и `help` отвечаются здесь; `quit` — выход из цикла.
 /// `handler` возвращает `None` на неизвестную команду.
 pub fn serve(program: &str, commands: &[&str], input: impl BufRead, mut out: impl Write, mut handler: impl FnMut(&Request) -> Option<Reply>) {
-    let _ = writeln!(out, "{}", Reply::ok().str("program", program).num("api", API).str("version", env!("CARGO_PKG_VERSION")).str("event", "ready").line(None));
+    let _ = writeln!(out, "{}", Reply::ok().str("program", program).num("api", API).str("version", env!("CARGO_PKG_VERSION")).num("protocol", u64::from(crate::proto::PROTOCOL)).str("event", "ready").line(None));
     let _ = out.flush();
     for line in input.lines() {
         let Ok(line) = line else { break };

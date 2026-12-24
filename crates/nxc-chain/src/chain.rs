@@ -34,13 +34,14 @@ use nxc_consensus::history::{kept_blocks, proof_heights};
 use nxc_consensus::lwma::{LwmaSample, next_difficulty};
 use nxc_consensus::split::{RewardSplit, node_epoch_payout, split_block_reward};
 use nxc_consensus::timestamp::{TimestampError, check_timestamp, median_time_past};
-use nxc_consensus::versionbits::BLOCK_FORMAT;
+use nxc_consensus::versionbits::{BLOCK_FORMAT, Deployment, DeploymentState, VOTE_BITS, signals, state_at_window, version_with_votes, window_signals};
 use nxc_crypto::{Hash, Keypair, PublicKey, hash_parts};
 use nxc_state::{Account, Globals, NodeEntry, State, Undo};
 
 use crate::block::{Block, Header, root_from_path, tx_budget, tx_path, tx_root};
 use crate::mempool::{Mempool, MempoolError};
-use crate::tx::{LEN_PREFIX, NodeOp, NodeTx, TRANSFER_BASE_BYTES, Transfer, Tx};
+use crate::tx::{LEN_PREFIX, NodeOp, NodeTx, TRANSFER_BASE_BYTES, Transfer, Tx, VaultAct};
+use nxc_consensus::vault::Rule;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockError {
@@ -113,6 +114,20 @@ pub enum NodeError {
     NotParticipant,
     /// Передать можно не больше замороженного.
     PayTooBig,
+    /// Сейф (SPEC 2.6): неверные числа или название, такого сейфа нет, подписал не участник,
+    /// подписей не ровно столько, сколько нужно, состав так менять нельзя.
+    BadVault,
+    UnknownVault,
+    NotMember,
+    WrongSignatures,
+    BadMember,
+    VaultFull,
+    /// Замок (SPEC 2.7): неверные сумма, получатель или срок; такого замка нет; секрет не тот;
+    /// срок вышел — монеты уже возвращаются хозяину.
+    BadLock,
+    UnknownLock,
+    WrongSecret,
+    LockExpired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +172,11 @@ pub struct Chain {
     entries: HashMap<Hash, Entry>,
     /// Основная цепь: хеш блока на каждой высоте.
     main: Vec<Hash>,
+    /// Поле `version` каждого блока основной цепи — для подсчёта голосов (SPEC 12): окно голосования
+    /// длиннее окна хранения блоков. У лёгкого блока — 0: он не голосует.
+    votes: Vec<u32>,
+    /// Предложения, против которых голосует этот узел (SPEC 12.4). По умолчанию — за все.
+    pub vote_no: HashSet<String>,
     /// Отмена последних блоков основной цепи (последний — вершина). Глубже `max_reorg_depth`
     /// ветку не переключаем, поэтому старые отмены не нужны и удаляются (J-052).
     undo: VecDeque<Undo>,
@@ -169,6 +189,20 @@ pub struct Chain {
     /// Проверка работы майнера (ядро майнинга `nxc-pow`). Без неё цепь принимает блоки без
     /// работы — так моделируют сеть симулятор и тесты; узел в сети с `check_pow` обязан подключить.
     pow: Option<Box<dyn Pow>>,
+}
+
+/// Предупреждение: сеть голосует за обновление, которого нет в этой программе (SPEC 12.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateWarning {
+    /// Больше половины блоков прошлого окна — за неизвестное предложение.
+    Voting,
+    /// Оно уже принято; новые правила — с блока `active_at`.
+    LockedIn { active_at: u64 },
+}
+
+/// Что хранить о блоке для подсчёта голосов.
+pub const fn vote_field(h: &Header) -> u32 {
+    if h.algo == LIGHT_ALGO { 0 } else { h.version }
 }
 
 /// Проверка работы майнера (J-041). Реализация — в `nxc-pow`; цепь не знает алгоритмов.
@@ -205,7 +239,7 @@ fn required_tx_fee(p: &Params, t: &Tx, circulating: u64) -> u64 {
 fn light_tx(t: &Tx) -> bool {
     match t {
         Tx::Transfer(_) => true,
-        Tx::Node(n) => matches!(n.op, NodeOp::OfferOpen { .. } | NodeOp::OfferCancel { .. } | NodeOp::OfferTake { .. } | NodeOp::DealDone { .. }),
+        Tx::Node(n) => matches!(n.op, NodeOp::OfferOpen { .. } | NodeOp::OfferCancel { .. } | NodeOp::OfferTake { .. } | NodeOp::DealDone { .. } | NodeOp::VaultCreate { .. } | NodeOp::LockCreate { .. } | NodeOp::LockClaim { .. }),
         Tx::Coinbase { .. } => false,
     }
 }
@@ -266,7 +300,7 @@ impl Chain {
         let mut entries = HashMap::new();
         let stored_bytes = genesis.size();
         entries.insert(id, Entry { block: genesis, height: 0, difficulty: d, work: block_weight(d[0], d[1]) });
-        Self { p, entries, main: vec![id], undo: VecDeque::new(), state, mempool, invalid: HashSet::new(), archive: false, stored_bytes, pow: None }
+        Self { p, entries, main: vec![id], votes: vec![BLOCK_FORMAT << 24], vote_no: HashSet::new(), undo: VecDeque::new(), state, mempool, invalid: HashSet::new(), archive: false, stored_bytes, pow: None }
     }
 
     /// Подключить проверку работы майнера.
@@ -294,6 +328,62 @@ impl Chain {
             cur = e.block.header.prev_hash;
         }
         self.main_id(seed_h).unwrap_or(self.main[0])
+    }
+
+    /// Поле `version` блока основной цепи (0 — лёгкий блок).
+    pub fn vote_at(&self, height: u64) -> Option<u32> {
+        self.votes.get(height as usize).copied()
+    }
+
+    /// Голоса «за» бит и число обычных блоков окна `window` (в текущем окне — сколько уже есть).
+    pub fn window_votes(&self, window: u64, bit: u8) -> (u64, u64) {
+        let w = self.p.vote_window;
+        let end = ((window + 1) * w).min(self.votes.len() as u64);
+        let blocks = self.votes.get((window * w) as usize..end as usize).unwrap_or(&[]);
+        let regular = blocks.iter().filter(|v| **v != 0).count() as u64;
+        (blocks.iter().filter(|v| signals(**v, bit)).count() as u64, regular)
+    }
+
+    /// Состояние предложения для блока `height` основной цепи (не выше следующего после вершины).
+    /// Новое правило проверять в `apply`: там цепь до блока уже основная, и на другой ветке тоже.
+    pub fn deployment_state(&self, d: &Deployment, height: u64) -> DeploymentState {
+        state_at_window(&self.p, d, height / self.p.vote_window, |w| {
+            let (yes, regular) = self.window_votes(w, d.bit);
+            window_signals(&self.p, yes, regular)
+        })
+    }
+
+    /// `version` следующего блока: голос «за» всё, что сейчас голосуется, кроме `vote_no`.
+    fn vote_version(&self) -> u32 {
+        let next = self.height() + 1;
+        let yes = |d: &&Deployment| !self.vote_no.contains(d.name) && self.deployment_state(d, next) == DeploymentState::Started;
+        version_with_votes(&self.p.deployments.iter().filter(yes).map(|d| d.bit).collect::<Vec<_>>())
+    }
+
+    /// Не отстала ли программа от сети: смотрит биты, которые в том окне ей неизвестны.
+    pub fn update_warning(&self) -> Option<UpdateWarning> {
+        let (w, lock) = (self.p.vote_window, self.p.vote_lock_in_windows);
+        let now = (self.height() + 1) / w;
+        let mut out = None;
+        for window in now.saturating_sub(lock + 1)..now {
+            for bit in 0..VOTE_BITS {
+                let (yes, regular) = self.window_votes(window, bit);
+                if yes * 2 <= regular {
+                    continue;
+                }
+                let busy = |d: &&Deployment| d.bit == bit && matches!(self.deployment_state(d, window * w), DeploymentState::Started | DeploymentState::LockedIn { .. });
+                if self.p.deployments.iter().any(|d| busy(&d)) {
+                    continue;
+                }
+                if window_signals(&self.p, yes, regular) >= self.p.vote_threshold {
+                    return Some(UpdateWarning::LockedIn { active_at: (window + 1 + lock) * w });
+                }
+                if window + 1 == now {
+                    out = Some(UpdateWarning::Voting);
+                }
+            }
+        }
+        out
     }
 
     pub fn height(&self) -> u64 {
@@ -335,8 +425,8 @@ impl Chain {
     }
 
     /// Цепь с диска (J-052): хеши основной цепи, последние блоки с их сложностями и весом,
-    /// состояние на высоте `state_height`. Блоки после снимка проверяются заново — как из сети.
-    pub fn restore(p: Params, genesis_time: u64, ids: &[Hash], recent: Vec<(Block, [u128; 2], u128)>, state_height: u64, state: State) -> Result<Self, String> {
+    /// состояние на высоте `state_height`, `votes` — `vote_at` блоков до снимка. Блоки после снимка проверяются заново — как из сети.
+    pub fn restore(p: Params, genesis_time: u64, ids: &[Hash], votes: &[u32], recent: Vec<(Block, [u128; 2], u128)>, state_height: u64, state: State) -> Result<Self, String> {
         let mut c = Self::new(p, genesis_time);
         if ids.first() != Some(&c.main[0]) {
             return Err("genesis на диске другой — это другая сеть".into());
@@ -345,6 +435,7 @@ impl Chain {
         if sh >= ids.len() {
             return Err("снимок выше цепи".into());
         }
+        c.votes = votes.get(..=sh).ok_or("нет голосов старых блоков")?.to_vec();
         for (block, difficulty, work) in recent {
             let height = block.header.height;
             c.stored_bytes += block.size();
@@ -516,6 +607,7 @@ impl Chain {
         if self.p.is_fund(&t.from) && t.to != self.p.fund_owner {
             return Err(BlockError::Node(NodeError::FundOnlyToOwner));
         }
+        self.check_vault(t, true).map_err(BlockError::Node)?;
         let mut from = self.state.account(&t.from);
         if t.nonce != from.nonce {
             return Err(BlockError::BadNonce { expected: from.nonce, got: t.nonce });
@@ -528,10 +620,59 @@ impl Chain {
         from.balance = from.balance.checked_sub(total).ok_or(BlockError::InsufficientFunds)?;
         from.nonce += 1;
         self.state.set_account(t.from, from);
+        if let Some(v) = t.as_vault().filter(|v| v.act != VaultAct::Pay) {
+            let mut vault = self.state.vault(&t.from).cloned().ok_or(BlockError::Node(NodeError::UnknownVault))?;
+            match (vault.members.binary_search(&t.to), &v.act) {
+                (Err(at), VaultAct::Add(_)) => vault.members.insert(at, t.to),
+                (Ok(at), VaultAct::Remove) => {
+                    vault.members.remove(at);
+                }
+                _ => return Err(BlockError::Node(NodeError::BadMember)),
+            }
+            self.state.set_vault(t.from, vault);
+            return Ok(());
+        }
         let mut to = self.state.account(&t.to);
         to.balance = to.balance.checked_add(t.amount).ok_or(BlockError::Overflow)?;
         self.state.set_account(t.to, to);
         Ok(())
+    }
+
+    /// Действие сейфа по его записи (SPEC 2.6). `full` — для блока: подписей ровно сколько нужно;
+    /// иначе (запрос, который ещё подписывают) достаточно, что все подписавшие — участники.
+    fn check_vault(&self, t: &Transfer, full: bool) -> Result<(), NodeError> {
+        let Some(a) = t.as_vault() else { return Ok(()) };
+        let v = self.state.vault(&t.from).ok_or(NodeError::UnknownVault)?;
+        let rule = Rule { n: v.rule.0, of: v.rule.1 };
+        let count = v.members.len() as u64;
+        if !a.sigs.iter().all(|(k, _)| v.has(k)) {
+            return Err(NodeError::NotMember);
+        }
+        if full && a.sigs.len() as u64 != rule.need(count) {
+            return Err(NodeError::WrongSignatures);
+        }
+        match &a.act {
+            VaultAct::Pay => Ok(()),
+            _ if t.amount != 0 => Err(NodeError::BadMember),
+            VaultAct::Add(_) => {
+                let limit = if v.max == 0 { self.p.vault_max_members } else { u64::from(v.max) };
+                if v.has(&t.to) || !nxc_crypto::is_key(&t.to) {
+                    Err(NodeError::BadMember)
+                } else if count >= limit || rule.need(count + 1) > self.p.vault_max_sigs {
+                    Err(NodeError::VaultFull)
+                } else {
+                    Ok(())
+                }
+            }
+            // Последнего не убрать: деньги остались бы без хозяина.
+            VaultAct::Remove if !v.has(&t.to) || count < 2 => Err(NodeError::BadMember),
+            VaultAct::Remove => Ok(()),
+        }
+    }
+
+    /// Сколько подписей нужно сейфу сейчас; `None` — такого сейфа нет.
+    pub fn vault_need(&self, vault: &PublicKey) -> Option<u64> {
+        self.state.vault(vault).map(|v| Rule { n: v.rule.0, of: v.rule.1 }.need(v.members.len() as u64))
     }
 
     /// Залог узла, регистрирующегося в блоке `height` (по награде этого блока, SPEC 4.2).
@@ -607,6 +748,38 @@ impl Chain {
                     return Err(NodeError::BadProof);
                 }
             }
+            NodeOp::VaultCreate { rule, max, name } => {
+                let r = Rule { n: rule.0, of: rule.1 };
+                let limit = if *max == 0 { self.p.vault_max_members } else { u64::from(*max) };
+                let text_ok = name.len() as u64 <= self.p.vault_name_bytes && std::str::from_utf8(name).is_ok();
+                // Число подписей — не больше, чем людей поместится и чем вмещает одна транзакция.
+                if !r.valid() || limit > self.p.vault_max_members || !text_ok || (r.of == 0 && u64::from(r.n) > limit.min(self.p.vault_max_sigs)) {
+                    return Err(NodeError::BadVault);
+                }
+            }
+            NodeOp::LockCreate { to, amount, until, .. } => {
+                // Срок в прошлом не запрещён: такой замок вернётся в том же блоке. Иначе транзакция,
+                // пролежав в очереди, стала бы негодной и заняла номер навсегда.
+                if *amount < self.p.lock_min_amount || *to == t.from || !nxc_crypto::is_key(to) || *until > self.chain_time() + self.p.lock_max_secs {
+                    return Err(NodeError::BadLock);
+                }
+            }
+            NodeOp::LockClaim { lock, owner, secret } => {
+                let l = self.state.lock(lock).ok_or(NodeError::UnknownLock)?;
+                if l.to != t.from || l.owner != *owner {
+                    return Err(NodeError::NotParticipant);
+                }
+                if nxc_crypto::sha256(secret) != l.hash {
+                    return Err(NodeError::WrongSecret);
+                }
+                if self.chain_time() >= l.until {
+                    return Err(NodeError::LockExpired);
+                }
+                // Комиссию платит сам замок: у получателя монет может ещё не быть.
+                if t.fee > l.amount {
+                    return Err(NodeError::BadLock);
+                }
+            }
             NodeOp::OfferOpen { kind, amount, text } => {
                 if *kind > 1 || *amount == 0 || text.len() as u64 > self.p.market_text_bytes || self.p.market_bond > self.p.market_bond_max {
                     return Err(NodeError::BadOffer);
@@ -659,6 +832,7 @@ impl Chain {
     /// монет может не быть вовсе. Пока залога хватает; не хватает — платит он сам.
     fn offer_pays_fee(&self, t: &NodeTx) -> bool {
         let (offer, take) = match &t.op {
+            NodeOp::LockClaim { lock, .. } => return self.state.lock(lock).is_some_and(|l| l.to == t.from && l.amount >= t.fee),
             NodeOp::OfferTake { offer } => (offer, true),
             NodeOp::DealDone { offer, .. } => (offer, false),
             _ => return false,
@@ -672,6 +846,7 @@ impl Chain {
             NodeOp::Register { .. } => bond,
             NodeOp::RegisterFree { .. } => 0,
             NodeOp::OfferOpen { amount, .. } => amount.saturating_add(self.p.market_bond),
+            NodeOp::LockCreate { amount, .. } => *amount,
             _ => 0,
         }
     }
@@ -685,6 +860,25 @@ impl Chain {
 
     /// Предложения и сделки, чей срок вышел к блоку `height` (SPEC 4.5): непринятое — всё
     /// владельцу; сделка без согласия — монеты владельцу, его залог сгорает (J-088).
+    /// Просроченные замки: монеты — хозяину, без транзакции и комиссии (SPEC 2.7).
+    fn expire_locks(&mut self) -> Result<(), BlockError> {
+        let now = self.chain_time();
+        let mut due: Vec<(u64, Hash)> = self.state.locks().filter(|(_, l)| l.until <= now).map(|(k, l)| (l.until, *k)).collect();
+        due.sort_unstable();
+        for (_, id) in due.into_iter().take(self.p.lock_expire_per_block as usize) {
+            let l = *self.state.lock(&id).expect("только что нашли");
+            self.state.set_lock(id, None);
+            self.credit(l.owner, l.amount)?;
+        }
+        Ok(())
+    }
+
+    /// Время цепи для замков: медиана последних блоков до следующего. Один майнер его не сдвинет, и оно
+    /// не идёт назад. При проверке блока вершина — ещё его родитель.
+    pub fn chain_time(&self) -> u64 {
+        self.median_time_after(&self.tip())
+    }
+
     fn expire_offers(&mut self, height: u64) -> Result<(), BlockError> {
         let due: Vec<(Hash, nxc_state::Offer)> = self.state.offers().filter(|(_, o)| o.expires <= height).map(|(k, o)| (*k, o.clone())).collect();
         for (id, o) in due {
@@ -755,6 +949,19 @@ impl Chain {
                     vote_taker: None,
                 };
                 self.state.set_offer(t.offer_id(), Some(o));
+            }
+            NodeOp::VaultCreate { rule, max, name } => {
+                let v = nxc_state::Vault { rule: *rule, max: *max, name: name.clone(), members: vec![t.from] };
+                self.state.set_vault(t.vault_address(), v);
+            }
+            NodeOp::LockCreate { to, amount, hash, until } => {
+                let l = nxc_state::Lock { owner: t.from, to: *to, amount: *amount, hash: *hash, until: *until };
+                self.state.set_lock(t.lock_id(), Some(l));
+            }
+            NodeOp::LockClaim { lock, .. } => {
+                let l = *self.state.lock(lock).ok_or(BlockError::Node(NodeError::UnknownLock))?;
+                self.state.set_lock(*lock, None);
+                self.credit(l.to, l.amount - t.fee)?;
             }
             NodeOp::OfferCancel { offer } => {
                 let o = self.state.offer(offer).cloned().ok_or(BlockError::Node(NodeError::UnknownOffer))?;
@@ -908,6 +1115,7 @@ impl Chain {
             self.end_node_epoch(height)?;
         }
         self.expire_offers(height)?;
+        self.expire_locks()?;
 
         // Созревшее к следующему блоку зачисляется в конце этого: состояние после блока h
         // уже показывает деньги, которые можно тратить в блоке h + 1.
@@ -939,6 +1147,7 @@ impl Chain {
         let block = self.entries[&id].block.clone();
         let undo = self.apply(&block, true)?;
         self.main.push(id);
+        self.votes.push(vote_field(&block.header));
         self.undo.push_back(undo);
         while self.undo.len() as u64 > self.p.max_reorg_depth + 1 {
             self.undo.pop_front();
@@ -950,6 +1159,15 @@ impl Chain {
                 let next = self.state.account(&from).nonce;
                 self.mempool.drop_stale(&from, next);
             }
+        }
+        // Замок просрочен или исчез при смене ветки: забрать уже нельзя, а номер в очереди занят.
+        let height = self.height() + 1;
+        let dead: Vec<Hash> = self.mempool.by_priority()
+            .filter(|(_, t)| matches!(t, Tx::Node(n) if matches!(n.op, NodeOp::LockClaim { .. }) && self.check_node(n, height).is_err()))
+            .map(|(_, t)| t.id())
+            .collect();
+        for id in dead {
+            self.mempool.remove(&id);
         }
         Ok(())
     }
@@ -985,6 +1203,7 @@ impl Chain {
 
     fn disconnect(&mut self) -> Hash {
         let id = self.main.pop().expect("genesis не отменяется");
+        self.votes.pop();
         let undo = self.undo.pop_back().expect("отмена есть: глубже max_reorg_depth не откатываем");
         self.state.revert(undo);
         id
@@ -1111,6 +1330,14 @@ impl Chain {
         if fee < required {
             return Err(TxError::FeeTooLow { required });
         }
+        if let Some(t) = tx.as_transfer() {
+            self.check_vault(t, true).map_err(TxError::Node)?;
+            // Действия сейфа — по одному: после смены состава следующее могло бы застрять с
+            // негодными подписями и занять номер.
+            if t.as_vault().is_some() && nonce != acc.nonce {
+                return Err(TxError::NonceTooFar);
+            }
+        }
         let height = self.height() + 1;
         if let Tx::Node(n) = &tx {
             self.check_node(n, height).map_err(TxError::Node)?;
@@ -1159,7 +1386,11 @@ impl Chain {
                 let mine = match t {
                     Tx::Coinbase { to, .. } => to == who,
                     Tx::Transfer(x) => &x.from == who || &x.to == who,
-                    Tx::Node(x) => &x.from == who,
+                    Tx::Node(x) => &x.from == who || match &x.op {
+                        NodeOp::LockCreate { to, .. } => to == who,
+                        NodeOp::LockClaim { owner, .. } => owner == who,
+                        _ => false,
+                    },
                 };
                 if mine {
                     out.push((h, b.header.timestamp, t.clone()));
@@ -1259,6 +1490,18 @@ impl Chain {
         base + self.light_surcharge(recent + pending)
     }
 
+    /// Запрос на подпись (SPEC 2.5) ещё имеет смысл: наша сеть, номер не использован, денег на счёте
+    /// хватает. Пустые счета не занимают место на узле.
+    pub fn request_open(&self, t: &Transfer) -> bool {
+        let a = self.state.account(&t.from);
+        t.chain_id == self.p.chain_id
+            && t.nonce >= a.nonce
+            && t.nonce - a.nonce <= self.p.mempool_max_nonce_gap
+            && a.balance >= t.amount.saturating_add(t.fee)
+            && (!self.p.is_fund(&t.from) || t.to == self.p.fund_owner)
+            && self.check_vault(t, false).is_ok()
+    }
+
     /// Работа лёгкого блока: BLAKE3 заголовка (хеш блока) не больше target лёгкой сложности.
     pub fn light_pow_ok(&self, h: &Header) -> bool {
         h.hash() <= target_from_difficulty(self.p.light_difficulty)
@@ -1336,6 +1579,7 @@ impl Chain {
             self.end_node_epoch(height)?;
         }
         self.expire_offers(height)?;
+        self.expire_locks()?;
         for (addr, amount) in self.state.take_matured(height + 1) {
             let mut a = self.state.account(&addr);
             a.balance = a.balance.checked_add(amount).ok_or(BlockError::Overflow)?;
@@ -1382,6 +1626,14 @@ impl Chain {
                 if light_full || nonce != acc.nonce || total > acc.balance || (fee < required_tx_fee(&self.p, t, circ) + surcharge && !(light && self.is_claim(t))) || size > budget {
                     break;
                 }
+                // Состав сейфа мог смениться, пока действие ждало; после смены состава подписи
+                // следующих проверяются уже по новой записи — им в следующий блок.
+                if t.as_transfer().is_some_and(|t| self.check_vault(t, true).is_err()) || touched_nodes.contains(&sender) && t.as_transfer().is_some_and(|t| t.as_vault().is_some()) {
+                    break;
+                }
+                if t.as_transfer().and_then(Transfer::as_vault).is_some_and(|v| v.act != VaultAct::Pay) {
+                    touched_nodes.insert(sender);
+                }
                 if let Tx::Node(n) = t {
                     // Одна транзакция на ключ узла, на предложение и (для открытия и принятия) на кошелёк
                     // в блоке: проверка идёт по состоянию до блока, так они не столкнутся.
@@ -1391,6 +1643,9 @@ impl Chain {
                         NodeOp::OfferOpen { .. } => vec![hash_parts(&[b"market", &n.from])],
                         NodeOp::OfferTake { offer } => vec![hash_parts(&[b"market", &n.from]), *offer],
                         NodeOp::OfferCancel { offer } => vec![*offer],
+                        // Адрес нового сейфа — от отправителя и nonce, столкнуться не с чем.
+                        NodeOp::VaultCreate { .. } | NodeOp::LockCreate { .. } => vec![],
+                        NodeOp::LockClaim { lock, .. } => vec![*lock],
                         // Голоса двух участников могут войти в один блок; два голоса одного — нет.
                         NodeOp::DealDone { offer, .. } => vec![hash_parts(&[b"vote", offer, &n.from])],
                     };
@@ -1425,7 +1680,7 @@ impl Chain {
             txs
         };
         let header = Header {
-            version: BLOCK_FORMAT << 24,
+            version: if light { BLOCK_FORMAT << 24 } else { self.vote_version() },
             height,
             prev_hash: tip,
             timestamp,

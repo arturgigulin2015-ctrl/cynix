@@ -19,6 +19,7 @@
 //! пиру выдаётся до `sync_in_flight` кусков без ожидания; кусок без движения отдаётся другому.
 
 mod chat;
+mod multi;
 mod fill;
 mod discovery;
 mod service;
@@ -36,14 +37,12 @@ use nxc_chain::{Accepted, Block, BlockError, Chain, Tx};
 use nxc_consensus::Params;
 use nxc_consensus::algo::Algo;
 use nxc_consensus::params::{MAINNET, REGTEST, TESTNET};
-use nxc_crypto::{Hash, hash};
+use nxc_crypto::{Hash, PublicKey, hash};
+use nxc_p2p::join::Join;
 use nxc_p2p::{RateLimit, Verdict};
 use nxc_pow::Pows;
 
-use nxc_p2p::proto::{MAX_LOCATOR, Msg, PROTOCOL, socks5_connect};
-
-/// Метка genesis тестовых сетей (общая у всех узлов одной сети).
-const GENESIS: u64 = 1_700_000_000;
+use nxc_p2p::proto::{MAX_LOCATOR, MIN_PROTOCOL, Msg, PROTOCOL, socks5_connect};
 
 struct Peer {
     addr: String,
@@ -119,6 +118,8 @@ struct Node {
     mailboxes: Mutex<Mailboxes>,
     /// Чат сделок (J-127). Порядок блокировок: `chain` раньше `chats`.
     chats: Mutex<chat::Chats>,
+    /// Запросы на подпись (SPEC 2.5). Порядок блокировок: `chain` раньше `requests`.
+    requests: Mutex<multi::Requests>,
     /// Рынок: какие кошельки открывали или принимали предложения с этого IP (J-083, правило узла, не сети).
     market_ips: Mutex<HashMap<std::net::IpAddr, std::collections::HashSet<[u8; 32]>>>,
     /// Поиск пиров (J-116): адресная книга, исходящие соединения, свой номер и порт.
@@ -212,6 +213,63 @@ impl Node {
             self.broadcast(&Msg::ChatPut(fresh), Some(from));
         }
         Ok(())
+    }
+
+    /// Запросы на подпись (SPEC 2.5): новые и дополненные подписями пересылаем остальным.
+    fn on_requests(&self, items: &[Vec<u8>], from: u64) -> Result<(), multi::Forged> {
+        let c = self.chain.lock().expect("цепь");
+        let list: Vec<_> = items.iter().filter_map(|b| multi::decode(&self.p, b)).filter(|(_, t)| c.request_open(t)).collect();
+        drop(c);
+        let now = (unix_ms() / 1_000) as u64;
+        let mut fresh = Vec::new();
+        for (seen, t) in list {
+            fresh.extend(self.requests.lock().expect("запросы").add(&self.p, seen, t, now)?);
+        }
+        if !fresh.is_empty() {
+            self.broadcast(&Msg::MultiPut(fresh), Some(from));
+        }
+        Ok(())
+    }
+
+    /// Заявки на вход в сейфы (SPEC 2.6): сейф есть, человек ещё не в нём.
+    fn on_joins(&self, items: &[Vec<u8>], from: u64) -> Result<(), multi::Forged> {
+        let c = self.chain.lock().expect("цепь");
+        let list: Vec<_> = items.iter().filter_map(|b| Join::decode(b)).filter(|j| c.state.vault(&j.vault).is_some_and(|v| !v.has(&j.key))).map(|j| (c.state.account(&j.key).balance > 0, j)).collect();
+        drop(c);
+        let now = (unix_ms() / 1_000) as u64;
+        let mut fresh = Vec::new();
+        for (funded, j) in list {
+            let bytes = j.encode();
+            if self.requests.lock().expect("запросы").add_join(&self.p, j, now, funded)? {
+                fresh.push(bytes);
+            }
+        }
+        if !fresh.is_empty() {
+            self.broadcast(&Msg::JoinPut(fresh), Some(from));
+        }
+        Ok(())
+    }
+
+    /// Время цепи и замки ключа (или замок с этим номером); свои — первыми: чужих могут насыпать.
+    fn locks_of(&self, key: &PublicKey) -> Vec<Vec<u8>> {
+        let c = self.chain.lock().expect("цепь");
+        let mut list: Vec<_> = c.state.locks().filter(|(id, l)| *id == key || l.owner == *key || l.to == *key).collect();
+        list.sort_by_key(|(_, l)| (l.owner != *key, std::cmp::Reverse(l.amount)));
+        let time = [&[0][..], &c.chain_time().to_le_bytes()].concat();
+        std::iter::once(time).chain(list.iter().take(1_000).map(|(id, l)| [&[1][..], *id, &l.bytes()].concat())).collect()
+    }
+
+    /// Сейфы ключа: где он участник, куда просится, или сейф с этим адресом — с заявками.
+    fn vaults_of(&self, key: &PublicKey) -> Vec<Vec<u8>> {
+        let c = self.chain.lock().expect("цепь");
+        let r = self.requests.lock().expect("запросы");
+        let asked: HashSet<Hash> = r.joins(|j| j.key == *key).iter().map(|j| j.vault).collect();
+        let list: Vec<_> = c.state.vaults().filter(|(a, v)| *a == key || v.has(key) || asked.contains(*a)).take(200).collect();
+        // Чужие заявки видят участники; просящемуся — только своя.
+        let joins = r.joins(|j| j.key == *key || list.iter().any(|(a, v)| **a == j.vault && v.has(key)));
+        let mut left = self.p.max_block_bytes as usize;
+        let items = list.iter().map(|(a, v)| [&[0][..], *a, &v.bytes()].concat()).chain(joins.iter().map(|j| [&[1][..], &j.encode()].concat()));
+        items.take_while(|b| { let ok = b.len() + 2 <= left; left = left.saturating_sub(b.len() + 2); ok }).collect()
     }
 
     fn max_frame(&self) -> u32 {
@@ -543,8 +601,12 @@ impl Node {
             }
             match msg {
                 Msg::Hello { chain_id, protocol, height, work, .. } => {
-                    if chain_id != self.p.chain_id || protocol != PROTOCOL {
-                        break "другая сеть или версия протокола".into();
+                    if chain_id != self.p.chain_id {
+                        break "другая сеть".into();
+                    }
+                    // Новее нас — не помеха (J-136): подходим ли ему мы, он решит сам.
+                    if protocol < MIN_PROTOCOL {
+                        break format!("слишком старая программа: версия общения {protocol}, нужна от {MIN_PROTOCOL}");
                     }
                     peer.height.store(height, Ordering::Relaxed);
                     let first = !peer.is_node.swap(true, Ordering::Relaxed);
@@ -564,6 +626,14 @@ impl Node {
                         let notes = self.chats.lock().expect("чаты").recent((unix_ms() / 1_000) as u64, self.p.max_block_bytes as usize / 4);
                         if !notes.is_empty() {
                             peer.send(&Msg::ChatPut(notes));
+                        }
+                        let requests = self.requests.lock().expect("запросы").all(self.p.max_block_bytes as usize / 4);
+                        if !requests.is_empty() {
+                            peer.send(&Msg::MultiPut(requests));
+                        }
+                        let joins: Vec<Vec<u8>> = self.requests.lock().expect("запросы").joins(|_| true).iter().map(|j| j.encode()).collect();
+                        if !joins.is_empty() {
+                            peer.send(&Msg::JoinPut(joins));
                         }
                     }
                 }
@@ -648,6 +718,31 @@ impl Node {
                         break "поддельная подпись в чате".into();
                     }
                 }
+                Msg::MultiPut(items) => {
+                    if self.on_requests(&items, id).is_err() {
+                        break "поддельная подпись в запросе".into();
+                    }
+                }
+                Msg::MultiGet { key } => {
+                    let c = self.chain.lock().expect("цепь");
+                    let items = self.requests.lock().expect("запросы").of(&key, |v| c.state.vault(v).is_some_and(|v| v.has(&key)));
+                    drop(c);
+                    peer.send(&Msg::MultiList(items));
+                }
+                Msg::JoinPut(items) => {
+                    if self.on_joins(&items, id).is_err() {
+                        break "поддельная подпись в заявке".into();
+                    }
+                }
+                Msg::VaultGet { key } => peer.send(&Msg::Vaults(self.vaults_of(&key))),
+                Msg::GetSupply => {
+                    let m = {
+                        let c = self.chain.lock().expect("цепь");
+                        Msg::Supply { height: c.height(), circulating: c.state.globals.circulating, burned: c.state.globals.burned_total }
+                    };
+                    peer.send(&m);
+                }
+                Msg::LockGet { key } => peer.send(&Msg::Locks(self.locks_of(&key))),
                 Msg::ChatGet { offer } => {
                     let (items, ask) = {
                         let mut c = self.chats.lock().expect("чаты");
@@ -699,7 +794,7 @@ impl Node {
                     let (block, seed, _) = self.template(miner, want);
                     peer.send(&Msg::Template { seed, block: block.encode() });
                 }
-                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) | Msg::History(_) => {}
+                Msg::Account { .. } | Msg::TxReply(_) | Msg::Template { .. } | Msg::SyncBox { .. } | Msg::Offers(_) | Msg::History(_) | Msg::MultiList(_) | Msg::Vaults(_) | Msg::Locks(_) | Msg::Supply { .. } => {}
                 // История счёта для кошелька (J-093): узел только находит транзакции, разбирает их кошелёк.
                 Msg::GetHistory { key, before, limit } => {
                     let items = {
@@ -744,6 +839,8 @@ impl Node {
                     };
                     peer.send(&Msg::Offers(items));
                 }
+                Msg::Unknown(kind) => peer.send(&Msg::Unsupported(kind)),
+                Msg::Unsupported(_) => {}
                 Msg::Ping(n) => peer.send(&Msg::Pong(n)),
                 Msg::Pong(sent) => log(&format!("задержка до {addr}: {} мс туда-обратно", (unix_ms() as u64).saturating_sub(sent))),
             }
@@ -827,6 +924,11 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
             let syncing = node.sync.lock().expect("план").is_some();
             let c = node.chain.lock().expect("цепь");
             let best = peers.iter().map(|p| p.height.load(Ordering::Relaxed)).max().unwrap_or(0);
+            let (warn, at) = match c.update_warning() {
+                None => ("", 0),
+                Some(nxc_chain::chain::UpdateWarning::Voting) => ("voting", 0),
+                Some(nxc_chain::chain::UpdateWarning::LockedIn { active_at }) => ("locked_in", active_at),
+            };
             Reply::ok()
                 .str("network", node.p.name)
                 .num("height", c.height())
@@ -840,6 +942,49 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
                 .num("mempool", c.mempool.len() as u64)
                 .num("nodes", c.state.nodes().count() as u64)
                 .num("uptime", node.started.elapsed().as_secs())
+                // Сеть переходит на обновление, которого нет в этой программе (SPEC 12.5).
+                .str("update", warn)
+                .num("update_at", at)
+        }
+        // Голосование майнеров (SPEC 12, J-135): предложения, голоса текущего окна и голос этого узла.
+        "votes" => {
+            use nxc_consensus::versionbits::DeploymentState as D;
+            let c = node.chain.lock().expect("цепь");
+            let (next, w) = (c.height() + 1, node.p.vote_window);
+            let window = next / w;
+            let items: Vec<String> = node.p.deployments.iter().map(|d| {
+                let (yes, blocks) = c.window_votes(window, d.bit);
+                let state = c.deployment_state(d, next);
+                let (name, at) = match state {
+                    D::Defined => ("defined", d.start_height.div_ceil(w) * w),
+                    D::Started => ("started", d.timeout_height),
+                    D::LockedIn { since_window } => ("locked_in", (since_window + node.p.vote_lock_in_windows) * w),
+                    D::Active => ("active", 0),
+                    D::Failed => ("failed", 0),
+                };
+                // `at`: начало голосования, крайний срок или включение — по состоянию.
+                Reply::ok().str("name", d.name).str("state", name).num("at", at).num("yes", yes).num("blocks", blocks)
+                    .num("percent", (yes * 100).checked_div(blocks).unwrap_or(0)).bool("vote", !c.vote_no.contains(d.name)).object()
+            }).collect();
+            Reply::ok().raw("items", format!("[{}]", items.join(","))).num("height", c.height()).num("window_end", (window + 1) * w)
+                .num("need_percent", node.p.vote_threshold * 100 / w).num("block_time_secs", node.p.block_time_secs)
+        }
+        "vote" => {
+            let (name, yes) = (r.arg(0)?, r.arg(1)?);
+            if !node.p.deployments.iter().any(|d| d.name == name) || !matches!(yes, "yes" | "no") {
+                return Some(Reply::err("bad_vote", "vote <название> yes|no"));
+            }
+            let mut c = node.chain.lock().expect("цепь");
+            if yes == "yes" { c.vote_no.remove(name); } else { c.vote_no.insert(name.into()); }
+            let list: String = c.vote_no.iter().map(|n| format!("{n}\n")).collect();
+            drop(c);
+            if let Some(f) = node.watch.lock().expect("слежка").file("vote_no")
+                && let Err(e) = std::fs::write(f, list)
+            {
+                return Some(Reply::err("not_saved", &format!("голос действует до перезапуска узла: {e}")));
+            }
+            log(&format!("голос за «{name}»: {yes}"));
+            Reply::ok()
         }
         "peers" => {
             let list: Vec<String> = peers
@@ -951,7 +1096,7 @@ fn main() {
     }
     let p_for_key = p.clone();
     let node = Arc::new(Node {
-        chain: Mutex::new(Chain::new(p.clone(), GENESIS)),
+        chain: Mutex::new(Chain::new(p.clone(), p.genesis_time)),
         p,
         peers: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
@@ -970,6 +1115,7 @@ fn main() {
         watch: Mutex::new(service::Watch::new(get("--data").map(std::path::PathBuf::from))),
         mailboxes: Mutex::new(HashMap::new()),
         chats: Mutex::new(chat::Chats::default()),
+        requests: Mutex::default(),
         market_ips: Mutex::new(HashMap::new()),
         net: discovery::Net::new(get("--listen").and_then(|l| l.rsplit_once(':').and_then(|(_, p)| p.parse().ok())), get("--data").map(|d| std::path::PathBuf::from(d).join("peers.txt"))),
     });
@@ -982,20 +1128,22 @@ fn main() {
     }
     if let Some(dir) = get("--data") {
         let mut c = node.chain.lock().expect("цепь");
-        let fresh = std::mem::replace(&mut *c, Chain::new(node.p.clone(), GENESIS));
+        let fresh = std::mem::replace(&mut *c, Chain::new(node.p.clone(), node.p.genesis_time));
         let pow = fresh.has_pow();
-        let (st, mut chain) = store::Store::open(&dir, fresh, GENESIS, log).unwrap_or_else(|e| {
+        let (st, mut chain) = store::Store::open(&dir, fresh, node.p.genesis_time, log).unwrap_or_else(|e| {
             eprintln!("не открыть цепь в {dir}: {e}");
             std::process::exit(2)
         });
         if pow {
             chain.set_pow(Box::new(Pows::default()));
         }
+        chain.vote_no = std::fs::read_to_string(std::path::Path::new(&dir).join("vote_no")).unwrap_or_default().lines().map(String::from).collect();
         log(&format!("с диска: высота {}, {} КБ на диске, {} мс", chain.height(), st.bytes() / 1_000, node.started.elapsed().as_millis()));
         *c = chain;
         drop(c);
         *node.store.lock().expect("диск") = Some(st);
         *node.chats.lock().expect("чаты") = chat::Chats::open(&node.p, Some(std::path::PathBuf::from(&dir).join("chats.dat")), (unix_ms() / 1_000) as u64);
+        *node.requests.lock().expect("запросы") = multi::Requests::open(&node.p, std::path::PathBuf::from(&dir).join("multi.dat"), (unix_ms() / 1_000) as u64);
     }
     log(&format!("узел Cynix, сеть {}", node.p.name));
     let fill_n = get("--fill-blocks").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
@@ -1059,6 +1207,8 @@ fn main() {
             std::thread::sleep(Duration::from_secs(5));
             let live: HashSet<Hash> = n.chain.lock().expect("цепь").state.offers().map(|(id, _)| *id).collect();
             n.chats.lock().expect("чаты").sweep(&n.p, (unix_ms() / 1_000) as u64, |o| live.contains(o));
+            let c = n.chain.lock().expect("цепь");
+            n.requests.lock().expect("запросы").sweep(&n.p, (unix_ms() / 1_000) as u64, |t| c.request_open(t), |j| c.state.vault(&j.vault).is_some_and(|v| !v.has(&j.key)));
         });
     }
     // Поиск пиров (J-116): исходящие из адресной книги до `outbound_peers` и поиск в локальной сети.
@@ -1101,7 +1251,7 @@ fn main() {
         let c = command.clone();
         nxc_p2p::app::serve(
             "nxc-node",
-            &["status", "peers", "nodes", "node_status [адрес]", "node_key <секрет> — отвечать на проверки ключом кошелька (J-120)", "node_key_off", "watch <адрес> / unwatch <адрес>", "notify on|off|status — уведомления рабочего стола (J-122)", "stop"],
+            &["status", "peers", "nodes", "node_status [адрес]", "node_key <секрет> — отвечать на проверки ключом кошелька (J-120)", "node_key_off", "watch <адрес> / unwatch <адрес>", "notify on|off|status — уведомления рабочего стола (J-122)", "votes — голосование майнеров (SPEC 12)", "vote <название> yes|no", "stop"],
             stdin.lock(),
             std::io::stdout(),
             |r| c(r),

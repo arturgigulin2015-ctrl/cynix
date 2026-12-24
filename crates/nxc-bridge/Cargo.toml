@@ -1,0 +1,22 @@
+[package]
+name = "nxc-bridge"
+description = "Тестовый мост NXC → Ethereum (docs/BRIDGE.md): подписи хранителя на выпуск копии и возврат NXC за сожжённые."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-chain = { path = "../nxc-chain" }
+nxc-wallet = { path = "../nxc-wallet" }
+# Ethereum (решение пользователя, 23.12.2026): подпись secp256k1, хеш Keccak, запросы к узлу по HTTPS.
+k256 = { version = "0.14", features = ["ecdsa"] }
+sha3 = "0.12"
+ureq = "3"
+serde_json = "1"
+getrandom = "0.3"
+rpassword = "7"
+
+[lints]
+workspace = true

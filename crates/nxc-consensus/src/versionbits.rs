@@ -30,6 +30,13 @@ pub enum DeploymentState {
     Failed,
 }
 
+/// Голоса окна в пересчёте на полное окно: `yes` из `regular` обычных блоков. Лёгкие блоки (SPEC 3.7,
+/// только testnet) почти бесплатны, поэтому не голосуют и в счёт не идут (J-135). Без лёгких
+/// блоков `regular = vote_window` и число не меняется.
+pub fn window_signals(p: &Params, yes: u64, regular: u64) -> u64 {
+    (yes * p.vote_window).checked_div(regular).unwrap_or(0)
+}
+
 /// Голосует ли блок с таким `version` за бит.
 pub const fn signals(version: u32, bit: u8) -> bool {
     bit < VOTE_BITS && version >> 24 == BLOCK_FORMAT && version & (1 << bit) != 0
@@ -88,6 +95,33 @@ mod tests {
         assert!(!signals(v, 1));
         assert!(!signals(v, 30), "бит вне 0..=23 не голос");
         assert!(!signals(0x0000_0008, 3), "без формата блока голос не считается");
+    }
+
+    #[test]
+    fn light_blocks_do_not_vote() {
+        assert_eq!(window_signals(&MAINNET, 4536, W), 4536, "без лёгких блоков — как есть");
+        assert_eq!(window_signals(&MAINNET, 4535, W), 4535);
+        assert_eq!(window_signals(&MAINNET, 90, 100), MAINNET.vote_threshold);
+        assert_eq!(window_signals(&MAINNET, 89, 100), 4485);
+        assert_eq!(window_signals(&MAINNET, 0, 0), 0);
+    }
+
+    /// Списки предложений сетей: биты и сроки верны, занятый бит не раздан дважды.
+    #[test]
+    fn deployments_are_sane() {
+        use crate::params::{REGTEST, TESTNET};
+        for p in [&MAINNET, &TESTNET, &REGTEST] {
+            for (i, d) in p.deployments.iter().enumerate() {
+                assert!(d.bit < VOTE_BITS && d.start_height < d.timeout_height, "{}", d.name);
+                assert!(!d.name.is_empty() && d.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'), "{}", d.name);
+                for o in &p.deployments[..i] {
+                    assert_ne!(o.name, d.name);
+                    // Принятое в последнем окне ещё ждёт включения: до него бит занят.
+                    let free = |x: &Deployment| x.timeout_height + (p.vote_lock_in_windows + 1) * p.vote_window;
+                    assert!(o.bit != d.bit || free(o) <= d.start_height || free(d) <= o.start_height, "{} и {}", o.name, d.name);
+                }
+            }
+        }
     }
 
     #[test]

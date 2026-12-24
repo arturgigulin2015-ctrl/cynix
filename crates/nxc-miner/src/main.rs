@@ -288,6 +288,9 @@ fn app(p: nxc_consensus::Params, node_addr: String, socks: Option<String>) {
                 let Some(miner) = r.arg(0).and_then(parse_address) else {
                     return Some(Reply::err("bad_address", "нужен адрес награды (M1…)"));
                 };
+                if let Some(text) = nxc_miner::not_launched(&p) {
+                    return Some(Reply::err("not_launched", &text));
+                }
                 let threads = match r.arg(1) {
                     None => all,
                     Some(t) => match t.parse::<u64>() {
@@ -356,6 +359,9 @@ fn main() {
         return;
     }
     let miner = parse_address(&need("--address")).unwrap_or_else(|| fail("адрес награды с ошибкой"));
+    if let Some(text) = nxc_miner::not_launched(&p) {
+        fail(&text);
+    }
     let quit = get("--quit-after-secs").and_then(|v| v.parse::<u64>().ok());
     let st = Arc::new(Stats::default());
     if let Err(e) = mine(&p, &need("--node"), get("--socks").as_deref(), miner, threads, &st, quit) {

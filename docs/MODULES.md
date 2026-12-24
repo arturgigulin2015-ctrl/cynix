@@ -12,5 +12,7 @@
 | node | `crates/nxc-node` | Узел: TCP, синхронизация, диск, майнинг в тестовых сетях, ответы на проверку хранения — `main.rs` |
 | wallet | `crates/nxc-wallet` | **Ядро кошелька** и программа `nxc-wallet`: ключи, баланс, переводы, узлы, шифрование — `lib.rs`, `keystore.rs`, `main.rs` |
 | miner | `crates/nxc-miner` | Майнер для процессора `nxc-miner` и мост для видеокарт `nxc-stratum` — `main.rs`, `bin/nxc-stratum.rs` |
+| сайт | `crates/nxc-web-wallet`, `crates/nxc-web`, `crates/nxc-web-miner`, `web/wallet`, `web/blocks`, `web/mine` | Кошелёк в браузере, сайт с блоками, майнинг в браузере и шлюз к узлу; описание — [WEB](WEB.md) |
+| bridge | `crates/nxc-bridge`, `bridge/` | Тестовый мост NXC → Ethereum: программа и контракт; описание — [BRIDGE](BRIDGE.md) |
 | launcher | `crates/nxc-launcher` | Лаунчер в терминале: запускает узел, кошелёк, майнер, меню — `main.rs`; связь с программами — `lib.rs`; описание — [APP](APP.md) |
 | [sim](modules/sim.md) | `crates/nxc-sim` | Прогоны правил на длинной дистанции, сравнение с цифрами SPEC |

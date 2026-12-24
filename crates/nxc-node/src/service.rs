@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nxc_chain::chain::UpdateWarning;
 use nxc_chain::Tx;
 use nxc_consensus::amount::format_atoms;
 use nxc_crypto::wallet_keys::{address, parse_address};
@@ -38,6 +39,11 @@ impl Watch {
         let addrs = read("watch.txt").lines().filter_map(parse_address).collect();
         let notify = read("notify").trim() == "on";
         Self { addrs, notify, maturing: HashMap::new(), seen_height: 0, dir }
+    }
+
+    /// Файл настройки в папке узла.
+    pub fn file(&self, name: &str) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(name))
     }
 
     fn save(&self) {
@@ -87,6 +93,7 @@ fn notify(text: &str) {
 
 /// Раз в 3 с: новые блоки — переводы на наши адреса; созревшие награды.
 pub fn start_watch(node: Arc<Node>) {
+    let mut warned = None;
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(3));
         let mut msgs = Vec::new();
@@ -102,10 +109,25 @@ pub fn start_watch(node: Arc<Node>) {
                 for t in &b.txs {
                     if let Tx::Transfer(x) = t
                         && x.from != x.to
+                        && x.amount > 0
                         && w.addrs.contains(&x.to)
                     {
                         msgs.push(format!("Пришло {} NXC от {}…", format_atoms(x.amount), &address(&x.from).to_uppercase()[..8]));
                     }
+                }
+            }
+            // Программа устарела (SPEC 12.5) — один раз на каждое предупреждение.
+            let warning = c.update_warning();
+            if warning != warned {
+                warned = warning;
+                let text = match warning {
+                    Some(UpdateWarning::Voting) => Some("Сеть голосует за обновление, которого нет в вашей версии Cynix".to_owned()),
+                    Some(UpdateWarning::LockedIn { active_at }) => Some(format!("Обновите Cynix: через {} блоков эта версия перестанет работать с сетью", active_at.saturating_sub(tip))),
+                    None => None,
+                };
+                if let Some(t) = text {
+                    log(&format!("ВНИМАНИЕ: {t}"));
+                    msgs.push(t);
                 }
             }
             w.seen_height = tip;

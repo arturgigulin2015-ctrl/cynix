@@ -2,7 +2,7 @@
 //! запускает узел, кошелёк и майнер (режим `--app`) и ведёт по меню с номерами.
 //!
 //! ```text
-//! nxc-launcher [--mode terminal|window] [--net testnet|regtest] [--dir ПАПКА] [--peer host:port]... [--listen host:port]
+//! nxc-launcher [--mode terminal|window] [--net testnet|mainnet|regtest] [--dir ПАПКА] [--peer host:port]... [--listen host:port]
 //! ```
 //! Папка по умолчанию — `~/.cynix/<сеть>`: там цепь, журналы программ, кошелёк и `launcher.conf`
 //! (путь последнего кошелька). Программы ищутся рядом с лаунчером.
@@ -717,6 +717,7 @@ impl Launcher {
     /// «Cynix 0.1.2-testnet — тестовая сеть»: сразу видно версию и что монеты тестовые.
     fn title(net: &str) -> String {
         let what = match net {
+            "mainnet" => "ОСНОВНАЯ сеть",
             "testnet" => "тестовая сеть",
             "regtest" => "локальная сеть для проверок",
             _ => net,
@@ -870,7 +871,7 @@ impl Launcher {
                     let to = if to.trim().is_empty() { self.address.clone() } else { to.trim().to_uppercase() };
                     let cmd = format!("start {to} {t}");
                     let r = self.miner.call(&cmd);
-                    let maturity = if self.net == "regtest" { nxc_consensus::params::REGTEST.coinbase_maturity } else { nxc_consensus::params::TESTNET.coinbase_maturity };
+                    let maturity = nxc_launcher::params(&self.net).map_or(0, |p| p.coinbase_maturity);
                     say(&r, &format!("Майнинг включён: {} потоков. Можно выйти в меню — майнинг продолжится.", r.get("threads")));
                     if r.ok() {
                         println!("  Награда за найденный блок появится на балансе через {maturity} блоков — защита на случай отката сети.");

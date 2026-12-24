@@ -6,10 +6,23 @@ use std::io::{self, Read, Write};
 
 use nxc_crypto::Hash;
 
-/// Версия протокола; узлы с другой старшей версией не разговаривают.
+/// Версия общения узлов. Разные версии работают вместе (J-136, SPEC 7.5), поэтому:
+/// - вид готового сообщения не менять — новое сообщение получает новый номер;
+/// - в `Hello` можно только дописывать поля в конец: лишнее старый узел пропускает;
+/// - незнакомое сообщение не рвёт связь: в ответ `Unsupported`.
+///
 /// 6 — обмен адресами пиров (J-116); 7 — новый ключ сообщений чата (J-125, J-126);
 /// 8 — чат сделки отдельными сообщениями, хранится днями (J-127).
-pub const PROTOCOL: u32 = 8;
+/// 9 — счета с несколькими подписями (SPEC 2.5, J-133).
+/// 10 — сейфы с меняющимся составом и заявки на вход (SPEC 2.6, J-134).
+/// 11 — замки на монеты (SPEC 2.7, J-137).
+/// 12 — сколько монет выпущено (J-143).
+pub const PROTOCOL: u32 = 12;
+/// Самая старая версия, с которой ещё общаемся. Поднимать, только если иначе никак: все, кто старше,
+/// останутся без сети.
+pub const MIN_PROTOCOL: u32 = 10;
+/// Последний номер сообщения, известный этой программе; больше — сообщение из будущего.
+const LAST_KIND: u8 = 36;
 /// Адресов в одном ответе `Addrs` не больше.
 pub const MAX_ADDRS: usize = 200;
 /// Хешей в локаторе не больше: 10 подряд + удвоение шага покрывают любую цепь.
@@ -70,6 +83,29 @@ pub enum Msg {
     /// Все записки сделки; ответ — `Chat`.
     ChatGet { offer: Hash },
     Chat(Vec<Vec<u8>>),
+    /// Запросы на подпись (SPEC 2.5): каждый — когда впервые замечен (u64) и перевод с собранными подписями.
+    MultiPut(Vec<Vec<u8>>),
+    /// Запросы счетов, где есть этот ключ (или запросы счёта с этим адресом); ответ — `MultiList`.
+    MultiGet { key: Hash },
+    MultiList(Vec<Vec<u8>>),
+    /// Заявки на вход в сейф (`join::Join`).
+    JoinPut(Vec<Vec<u8>>),
+    /// Сейфы, где есть этот ключ или куда он просится, либо сейф с этим адресом; ответ — `Vaults`.
+    VaultGet { key: Hash },
+    /// Куски: 0 ‖ адрес ‖ запись сейфа; 1 ‖ заявка.
+    Vaults(Vec<Vec<u8>>),
+    /// «Такого сообщения не знаю»: спросивший не ждёт ответа зря. На него не отвечают.
+    Unsupported(u8),
+    /// Замки, где ключ — хозяин или получатель, либо замок с этим номером; ответ — `Locks`.
+    LockGet { key: Hash },
+    /// Куски: 0 ‖ время цепи (u64); 1 ‖ номер ‖ запись замка.
+    Locks(Vec<Vec<u8>>),
+    /// Сколько монет в сети; ответ — `Supply`.
+    GetSupply,
+    /// `circulating` — выпущено минус сожжено, `burned` — сожжено всего, атомы.
+    Supply { height: u64, circulating: u64, burned: u64 },
+    /// Сообщение с номером новее `LAST_KIND`; содержимое отброшено.
+    Unknown(u8),
 }
 
 /// Список кусков: длина u16 и байты.
@@ -144,6 +180,18 @@ impl Msg {
             Self::ChatPut(items) => (23, join(items)),
             Self::ChatGet { offer } => (24, offer.to_vec()),
             Self::Chat(items) => (25, join(items)),
+            Self::MultiPut(items) => (26, join(items)),
+            Self::MultiGet { key } => (27, key.to_vec()),
+            Self::MultiList(items) => (28, join(items)),
+            Self::JoinPut(items) => (29, join(items)),
+            Self::VaultGet { key } => (30, key.to_vec()),
+            Self::Vaults(items) => (31, join(items)),
+            Self::Unsupported(kind) => (32, vec![*kind]),
+            Self::LockGet { key } => (33, key.to_vec()),
+            Self::Locks(items) => (34, join(items)),
+            Self::GetSupply => (35, Vec::new()),
+            Self::Supply { height, circulating, burned } => (36, [height.to_le_bytes(), circulating.to_le_bytes(), burned.to_le_bytes()].concat()),
+            Self::Unknown(kind) => (*kind, Vec::new()),
             Self::GetAddrs => (21, Vec::new()),
             Self::Addrs(list) => {
                 let mut b = Vec::new();
@@ -182,7 +230,7 @@ impl Msg {
             b.get(i..i + 4).map(|s| u32::from_le_bytes(s.try_into().expect("4 байта"))).ok_or_else(|| bad("короткое сообщение"))
         };
         Ok(match kind {
-            0 if b.len() == 64 => {
+            0 if b.len() >= 64 => {
                 let mut tip = [0; 32];
                 tip.copy_from_slice(&b[16..48]);
                 let work = u128::from_le_bytes(b[48..64].try_into().expect("16 байт"));
@@ -242,6 +290,21 @@ impl Msg {
             23 => Self::ChatPut(split(&b)?),
             24 if b.len() == 32 => Self::ChatGet { offer: b[..].try_into().expect("32 байта") },
             25 => Self::Chat(split(&b)?),
+            26 => Self::MultiPut(split(&b)?),
+            27 if b.len() == 32 => Self::MultiGet { key: b[..].try_into().expect("32 байта") },
+            28 => Self::MultiList(split(&b)?),
+            29 => Self::JoinPut(split(&b)?),
+            30 if b.len() == 32 => Self::VaultGet { key: b[..].try_into().expect("32 байта") },
+            31 => Self::Vaults(split(&b)?),
+            32 if b.len() == 1 => Self::Unsupported(b[0]),
+            33 if b.len() == 32 => Self::LockGet { key: b[..].try_into().expect("32 байта") },
+            34 => Self::Locks(split(&b)?),
+            35 if b.is_empty() => Self::GetSupply,
+            36 if b.len() == 24 => {
+                let n = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().expect("8 байт"));
+                Self::Supply { height: n(0), circulating: n(8), burned: n(16) }
+            }
+            _ if kind > LAST_KIND => Self::Unknown(kind),
             21 if b.is_empty() => Self::GetAddrs,
             22 => {
                 let mut list = Vec::new();
@@ -254,7 +317,7 @@ impl Msg {
                 }
                 Self::Addrs(list)
             }
-            _ => return Err(bad("неизвестное сообщение")),
+            _ => return Err(bad("сообщение неверной длины")),
         })
     }
 
@@ -345,6 +408,17 @@ mod tests {
             Msg::ChatPut(vec![vec![1, 2], vec![]]),
             Msg::ChatGet { offer: [4; 32] },
             Msg::Chat(vec![vec![7; 300]]),
+            Msg::MultiPut(vec![vec![1; 9]]),
+            Msg::MultiGet { key: [6; 32] },
+            Msg::MultiList(vec![vec![2; 400]]),
+            Msg::JoinPut(vec![vec![3; 200]]),
+            Msg::VaultGet { key: [7; 32] },
+            Msg::Vaults(vec![vec![0; 40]]),
+            Msg::Unsupported(77),
+            Msg::LockGet { key: [7; 32] },
+            Msg::Locks(vec![vec![0; 9], vec![1; 145]]),
+            Msg::GetSupply,
+            Msg::Supply { height: 1, circulating: 2, burned: u64::MAX },
             Msg::GetOffers,
             Msg::Listen { port: 9333, id: 77 },
             Msg::GetAddrs,
@@ -365,7 +439,7 @@ mod tests {
         let mut big = Vec::new();
         Msg::Block(vec![0; 2_000]).write(&mut big).unwrap();
         assert!(Msg::read(&mut &big[..], 1_000).is_err(), "кадр больше лимита не читается");
-        assert!(Msg::read(&mut &[2u8, 0, 0, 0, 9, 0][..], 1_000).is_err(), "неизвестный тип");
+        assert!(Msg::read(&mut &[2u8, 0, 0, 0, 9, 0][..], 1_000).is_err(), "неверная длина");
     }
 
     #[test]
@@ -391,5 +465,24 @@ mod tests {
         s.read_exact(&mut ok).unwrap();
         assert_eq!(&ok, b"ok");
         assert_eq!(t.join().unwrap(), "abcdef.onion");
+    }
+
+    /// Программа из будущего (J-136): новое сообщение и дописанный `Hello` не рвут связь.
+    #[test]
+    fn newer_peer_is_understood() {
+        let mut b = Vec::new();
+        let hello = Msg::Hello { chain_id: 3, protocol: PROTOCOL + 5, height: 9, tip: [7; 32], work: 1 };
+        let (_, body) = hello.encode();
+        b.extend((body.len() as u32 + 1 + 20).to_le_bytes());
+        b.push(0);
+        b.extend(body);
+        b.extend([9; 20]);
+        b.extend([5, 0, 0, 0, LAST_KIND + 1, 1, 2, 3, 4]);
+        Msg::Ping(1).write(&mut b).unwrap();
+        let mut r = &b[..];
+        assert_eq!(Msg::read(&mut r, 1_000).unwrap(), hello);
+        assert_eq!(Msg::read(&mut r, 1_000).unwrap(), Msg::Unknown(LAST_KIND + 1));
+        assert_eq!(Msg::read(&mut r, 1_000).unwrap(), Msg::Ping(1), "следующее сообщение читается с начала");
+        assert_eq!(Msg::Supply { height: 0, circulating: 0, burned: 0 }.encode().0, LAST_KIND, "новое сообщение — поднять LAST_KIND");
     }
 }

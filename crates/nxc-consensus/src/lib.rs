@@ -15,6 +15,7 @@ pub mod lwma;
 pub mod params;
 pub mod split;
 pub mod timestamp;
+pub mod vault;
 pub mod versionbits;
 
 pub use amount::{COIN, format_atoms};

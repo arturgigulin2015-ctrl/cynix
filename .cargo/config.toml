@@ -1,0 +1,3 @@
+# Кошелёк для браузера (J-140): случайность берётся у браузера.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

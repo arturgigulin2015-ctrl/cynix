@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — кошелёк</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Кошелёк Cynix в браузере: ключи создаются и хранятся только у вас.">
+<meta name="referrer" content="no-referrer">
+<!-- Чужой код и чужие адреса запрещены; __GATEWAY__ подставляет scripts/web.sh. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' __GATEWAY__; img-src 'self' data: blob:; media-src blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="logo.png"><link rel="apple-touch-icon" href="logo.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="web.css"></head>
+<body class="dark web">
+<div id="root">
+ <aside class="side">
+  <div class="who" id="who"></div>
+  <nav id="nav"></nav>
+ </aside>
+ <main class="main"><div class="page" id="page"></div><footer class="bar" id="bar"></footer></main>
+</div>
+<div id="lock" class="veil"></div>
+<div id="minipanel"></div>
+<div id="pop"></div><div id="modal"></div><div id="toast"></div>
+<script src="config.js"></script><script src="shim.js"></script>
+<script src="vendor/qrcode.js"></script><script src="vendor/jsQR.js"></script>
+<script type="module" src="app.js"></script>
+</body></html>

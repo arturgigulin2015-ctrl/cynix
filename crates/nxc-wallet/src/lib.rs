@@ -5,9 +5,12 @@
 //! - `NodeClient`: связь с узлом по TCP (или через Tor): баланс, nonce, подсказка комиссии,
 //!   отправка перевода с ответом «принят» / причина отказа.
 
+pub mod app_mode;
 pub mod keystore;
+pub mod multi;
 pub mod registry;
 pub mod sync;
+pub mod sys;
 pub mod chat;
 
 use std::io::BufReader;
@@ -59,6 +62,21 @@ pub fn mine_light(p: &Params, b: nxc_chain::Block, stop: impl Fn() -> bool + Syn
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as u64;
     let done = AtomicBool::new(false);
     let found = std::sync::Mutex::new(None);
+    if sys::is_web() {
+        // Страница работает в одном потоке.
+        let mut h = b.header;
+        loop {
+            for _ in 0..50_000 {
+                if h.hash() <= target {
+                    return Some(nxc_chain::Block { header: h, txs: b.txs });
+                }
+                h.nonce = h.nonce.wrapping_add(1);
+            }
+            if stop() {
+                return None;
+            }
+        }
+    }
     std::thread::scope(|s| {
         for t in 0..threads {
             let (mut h, done, found, stop) = (b.header, &done, &found, &stop);
@@ -101,6 +119,11 @@ impl Wallet {
         self.secret.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    /// Секрет своего замка (SPEC 2.7): выводится из ключа кошелька, поэтому не теряется вместе с программой.
+    pub fn lock_secret(&self, nonce: u64, to: &PublicKey) -> [u8; 32] {
+        nxc_crypto::hash_parts(&[b"cynix-lock-secret", &self.secret, &nonce.to_le_bytes(), to])
+    }
+
     pub const fn keypair(&self) -> &Keypair {
         &self.key
     }
@@ -113,7 +136,12 @@ impl Wallet {
 
     /// Подписанный перевод.
     pub fn transfer(&self, p: &Params, to: PublicKey, amount: u64, fee: u64, nonce: u64) -> Transfer {
-        Transfer::signed(&self.key, p.chain_id, nonce, fee, to, amount, vec![])
+        self.transfer_memo(p, to, amount, fee, nonce, vec![])
+    }
+
+    /// Перевод с подписью-запиской (memo) — например, адрес Ethereum для моста.
+    pub fn transfer_memo(&self, p: &Params, to: PublicKey, amount: u64, fee: u64, nonce: u64, memo: Vec<u8>) -> Transfer {
+        Transfer::signed(&self.key, p.chain_id, nonce, fee, to, amount, memo)
     }
 }
 
@@ -136,15 +164,24 @@ pub struct AccountInfo {
     pub confirmed: u64,
 }
 
+/// Время цепи и замки: (номер, запись).
+pub type ChainLocks = (u64, Vec<([u8; 32], nxc_state::Lock)>);
+
+/// Сейфы по адресам и заявки на вход.
+pub type VaultsAndJoins = (Vec<(PublicKey, nxc_state::Vault)>, Vec<nxc_p2p::join::Join>);
+
 pub struct NodeClient {
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
+    link: sys::Link,
     max_frame: u32,
 }
 
 impl NodeClient {
     /// `socks` — адрес Tor (127.0.0.1:9050), если узел — `.onion` или нужна анонимность.
     pub fn connect(p: &Params, node: &str, socks: Option<&str>) -> std::io::Result<Self> {
+        let max_frame = p.max_block_bytes as u32 + 1_024;
+        if sys::is_web() {
+            return Ok(Self { link: sys::Link::web(), max_frame });
+        }
         let s = match socks {
             Some(proxy) => {
                 let (host, port) = node.rsplit_once(':').ok_or_else(|| std::io::Error::other("адрес без порта"))?;
@@ -153,14 +190,19 @@ impl NodeClient {
             None => TcpStream::connect(node)?,
         };
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
-        Ok(Self { writer: s.try_clone()?, reader: BufReader::new(s), max_frame: p.max_block_bytes as u32 + 1_024 })
+        Ok(Self { link: sys::Link::Tcp(BufReader::new(s)), max_frame })
     }
 
     /// Ждать ответа нужного вида; остальные сообщения узла (приветствие, блоки) пропускаем.
     fn ask<T>(&mut self, m: &Msg, pick: impl Fn(Msg) -> Option<T>) -> std::io::Result<T> {
-        m.write(&mut self.writer)?;
+        m.write(&mut self.link)?;
         loop {
-            if let Some(x) = pick(Msg::read(&mut self.reader, self.max_frame)?) {
+            let got = Msg::read(&mut self.link, self.max_frame)?;
+            // Узел старше кошелька (J-136): ответа не будет.
+            if matches!(got, Msg::Unsupported(_)) {
+                return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "узел старой версии не знает этой команды"));
+            }
+            if let Some(x) = pick(got) {
                 return Ok(x);
             }
         }
@@ -168,7 +210,7 @@ impl NodeClient {
 
     /// Положить зашифрованную записку в ящик синхронизации на узле (J-079).
     pub fn sync_put(&mut self, mailbox: [u8; 32], data: Vec<u8>) -> std::io::Result<()> {
-        Msg::SyncPut { mailbox, data }.write(&mut self.writer)
+        Msg::SyncPut { mailbox, data }.write(&mut self.link)
     }
 
     /// Записки ящика и наш адрес, каким его видит узел.
@@ -181,7 +223,7 @@ impl NodeClient {
 
     /// Положить записки чата сделки на узел (J-127); принял ли он их — видно по `chat_get`.
     pub fn chat_put(&mut self, notes: &[nxc_p2p::chat::Note]) -> std::io::Result<()> {
-        Msg::ChatPut(notes.iter().map(nxc_p2p::chat::Note::encode).collect()).write(&mut self.writer)
+        Msg::ChatPut(notes.iter().map(nxc_p2p::chat::Note::encode).collect()).write(&mut self.link)
     }
 
     /// Все записки сделки, которые есть у узла.
@@ -190,6 +232,77 @@ impl NodeClient {
             Msg::Chat(items) => Some(items),
             _ => None,
         })
+    }
+
+    /// Положить на узел запрос на подпись (SPEC 2.5); принял ли — видно по `requests`.
+    pub fn request_put(&mut self, t: &Transfer) -> std::io::Result<()> {
+        let now = sys::now_secs();
+        Msg::MultiPut(vec![[&now.to_le_bytes()[..], &t.encode()].concat()]).write(&mut self.link)
+    }
+
+    /// Запросы на подпись счетов, где участвует ключ: (когда замечен, перевод с подписями).
+    pub fn requests(&mut self, p: &Params, key: &PublicKey) -> std::io::Result<Vec<(u64, Transfer)>> {
+        let items = self.ask(&Msg::MultiGet { key: *key }, |m| match m {
+            Msg::MultiList(v) => Some(v),
+            _ => None,
+        })?;
+        Ok(items
+            .iter()
+            .filter_map(|b| {
+                let (seen, tx) = b.split_first_chunk::<8>()?;
+                match Tx::decode(tx, p.max_memo_bytes as usize).ok()? {
+                    // Узлу не верим: подписи проверяем сами.
+                    Tx::Transfer(t) if t.request_ok() => Some((u64::from_le_bytes(*seen), t)),
+                    _ => None,
+                }
+            })
+            .collect())
+    }
+
+    /// Сейфы ключа (или сейф с этим адресом) и заявки на вход (SPEC 2.6).
+    pub fn vaults(&mut self, key: &PublicKey) -> std::io::Result<VaultsAndJoins> {
+        let items = self.ask(&Msg::VaultGet { key: *key }, |m| match m {
+            Msg::Vaults(v) => Some(v),
+            _ => None,
+        })?;
+        let (mut vaults, mut joins) = (Vec::new(), Vec::new());
+        for b in &items {
+            match b.split_first() {
+                Some((0, r)) => vaults.extend(r.split_first_chunk::<32>().and_then(|(a, r)| Some((*a, nxc_state::Vault::from_bytes(r)?)))),
+                Some((1, r)) => joins.extend(nxc_p2p::join::Join::decode(r).filter(nxc_p2p::join::Join::signature_ok)),
+                _ => {}
+            }
+        }
+        Ok((vaults, joins))
+    }
+
+    /// Сколько монет в сети: высота, выпущено минус сожжено, сожжено (J-143).
+    pub fn supply(&mut self) -> std::io::Result<(u64, u64, u64)> {
+        self.ask(&Msg::GetSupply, |m| match m {
+            Msg::Supply { height, circulating, burned } => Some((height, circulating, burned)),
+            _ => None,
+        })
+    }
+
+    /// Время цепи и замки ключа (или замок с этим номером) — SPEC 2.7.
+    pub fn locks(&mut self, key: &[u8; 32]) -> std::io::Result<ChainLocks> {
+        let items = self.ask(&Msg::LockGet { key: *key }, |m| match m {
+            Msg::Locks(v) => Some(v),
+            _ => None,
+        })?;
+        let (mut now, mut locks) = (0, Vec::new());
+        for b in &items {
+            match b.split_first() {
+                Some((0, r)) => now = r.try_into().map_or(0, u64::from_le_bytes),
+                Some((1, r)) => locks.extend(r.split_first_chunk::<32>().and_then(|(id, r)| Some((*id, nxc_state::Lock::from_bytes(r)?)))),
+                _ => {}
+            }
+        }
+        Ok((now, locks))
+    }
+
+    pub fn join_put(&mut self, j: &nxc_p2p::join::Join) -> std::io::Result<()> {
+        Msg::JoinPut(vec![j.encode()]).write(&mut self.link)
     }
 
     /// Все предложения и сделки рынка (SPEC 4.5): (номер, предложение).
@@ -232,9 +345,31 @@ impl NodeClient {
         nxc_chain::Block::decode(&bytes, p.max_block_bytes as usize, p.max_memo_bytes as usize).map_err(|e| std::io::Error::other(format!("плохая заготовка: {e:?}")))
     }
 
+    /// Блоки основной цепи с высоты `from`, не больше `count` (вызывающий знает, что они есть).
+    /// Начальный блок и блоки без тела (старше окна хранения) узел не отдаёт — тогда ошибка через 20 с.
+    /// Блок другой высоты, разосланный узлом в это же время, пропускается.
+    pub fn blocks(&mut self, p: &Params, from: u64, count: u64) -> std::io::Result<Vec<nxc_chain::Block>> {
+        let count = count.min(p.sync_range_blocks);
+        Msg::GetBlocks { from, count: count as u32 }.write(&mut self.link)?;
+        let mut out: Vec<nxc_chain::Block> = Vec::new();
+        // Своё время ожидания: новые блоки сети приходят в то же соединение и сбрасывали бы обычное.
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while (out.len() as u64) < count {
+            if std::time::Instant::now() > end {
+                return Err(std::io::Error::other(format!("не отдаёт блок {} — он не хранит полную историю?", from + out.len() as u64)));
+            }
+            let Msg::Block(b) = Msg::read(&mut self.link, self.max_frame)? else { continue };
+            let b = nxc_chain::Block::decode(&b, p.max_block_bytes as usize, p.max_memo_bytes as usize).map_err(|e| std::io::Error::other(format!("плохой блок: {e:?}")))?;
+            if b.header.height == from + out.len() as u64 && out.last().is_none_or(|l| l.header.hash() == b.header.prev_hash) {
+                out.push(b);
+            }
+        }
+        Ok(out)
+    }
+
     /// Отправить блок узлу (ответа нет — узел проверит и разошлёт).
     pub fn submit_block(&mut self, b: &nxc_chain::Block) -> std::io::Result<()> {
-        Msg::Block(b.encode()).write(&mut self.writer)
+        Msg::Block(b.encode()).write(&mut self.link)
     }
 
     /// История счёта (J-093): `(высота, метка блока, транзакция)` от новых к старым; высота 0 — ждёт блока.
@@ -267,7 +402,8 @@ impl NodeClient {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
     /// `in`, `out`, `self`, `reward`, `node_register`, `node_register_free`, `node_exit`, `node_proof`,
-    /// `offer_open`, `offer_cancel`, `offer_take`, `deal_done`.
+    /// `offer_open`, `offer_cancel`, `offer_take`, `deal_done`,
+    /// `vault_create`, `vault_add`, `vault_remove`, `lock_out`, `lock_in`, `lock_claim`, `lock_taken`.
     pub kind: &'static str,
     pub amount: u64,
     pub fee: u64,
@@ -279,6 +415,11 @@ pub fn history_entry(me: &PublicKey, t: &Tx) -> HistoryEntry {
     let e = |kind, amount, fee, peer| HistoryEntry { kind, amount, fee, peer };
     match t {
         Tx::Coinbase { amount, .. } => e("reward", *amount, 0, None),
+        // Состав сейфа (SPEC 2.6): для сейфа — кто вошёл или вышел, для человека — в какой сейф.
+        Tx::Transfer(x) if x.as_vault().is_some_and(|v| v.act != nxc_chain::VaultAct::Pay) => {
+            let kind = if matches!(x.as_vault().map(|v| &v.act), Some(nxc_chain::VaultAct::Add(_))) { "vault_add" } else { "vault_remove" };
+            if &x.from == me { e(kind, 0, x.fee, Some(x.to)) } else { e(kind, 0, 0, Some(x.from)) }
+        }
         Tx::Transfer(x) if &x.from == me && &x.to == me => e("self", x.amount, x.fee, None),
         Tx::Transfer(x) if &x.from == me => e("out", x.amount, x.fee, Some(x.to)),
         Tx::Transfer(x) => e("in", x.amount, 0, Some(x.from)),
@@ -291,6 +432,12 @@ pub fn history_entry(me: &PublicKey, t: &Tx) -> HistoryEntry {
             NodeOp::OfferCancel { .. } => e("offer_cancel", 0, n.fee, None),
             NodeOp::OfferTake { .. } => e("offer_take", 0, n.fee, None),
             NodeOp::DealDone { pay, .. } => e("deal_done", *pay, n.fee, None),
+            // Замок (SPEC 2.7): запер, для меня заперли, я забрал, у меня забрали. Возврат по сроку — без транзакции.
+            NodeOp::LockCreate { to, amount, .. } if &n.from == me => e("lock_out", *amount, n.fee, Some(*to)),
+            NodeOp::LockCreate { amount, .. } => e("lock_in", *amount, 0, Some(n.from)),
+            NodeOp::LockClaim { owner, .. } if &n.from == me => e("lock_claim", 0, n.fee, Some(*owner)),
+            NodeOp::LockClaim { .. } => e("lock_taken", 0, 0, Some(n.from)),
+            NodeOp::VaultCreate { .. } => e("vault_create", 0, n.fee, Some(n.vault_address())),
         },
     }
 }
@@ -351,15 +498,16 @@ mod tests {
         assert_ne!(a.address, Wallet::from_words(&MAINNET, WORDS, "", 0, 0).unwrap().address, "тестовые монеты на другом адресе");
     }
 
-    /// Слова тестового кошелька testnet (J-054) дают ключ из параметров, и в genesis на нём монеты.
+    /// Слова тестового кошелька прежней testnet (J-054) дают ключ из параметров, и в genesis на нём монеты.
     #[test]
     fn testnet_faucet_words_match_genesis_funds() {
         let w = Wallet::from_words(&TESTNET, "praise slab banana soft join switch sentence price soap try ice will", "", 0, 0).unwrap();
         assert_eq!(w.public, nxc_consensus::params::TESTNET_FAUCET);
-        let c = nxc_chain::Chain::new(TESTNET.clone(), 0);
+        let c = nxc_chain::Chain::new(nxc_consensus::params::TRIAL.clone(), 0);
         assert_eq!(c.state.account(&w.public).balance, 10_000 * nxc_consensus::amount::COIN);
         assert_eq!(c.state.globals.circulating, 10_000 * nxc_consensus::amount::COIN);
         assert!(nxc_consensus::params::MAINNET.genesis_funds.is_empty(), "в mainnet монет в genesis нет");
+        assert!(TESTNET.genesis_funds.is_empty(), "и в testnet тоже (J-143)");
     }
 
     #[test]

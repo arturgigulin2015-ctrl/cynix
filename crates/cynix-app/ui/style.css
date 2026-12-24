@@ -218,3 +218,18 @@ body.grabbing,body.grabbing *{cursor:grabbing!important}
 .sw{width:46px;height:26px;border-radius:13px;background:var(--line);position:relative;cursor:pointer;transition:background .25s;flex:none}
 .sw::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .25s;box-shadow:0 1px 3px #0004}
 .sw.go{background:var(--ac)}.sw.go::after{transform:translateX(20px)}
+
+/* сеть: переключатель на экране входа и метка основной сети */
+.locknet{display:flex;justify-content:center;border-top:1px solid var(--line);margin-top:14px;padding-top:10px;font-size:12px}
+.net.main{background:var(--ok)}
+
+/* ---- J-133: сейф ---- */
+.cnt{margin-left:auto;background:var(--ac);color:#fff;border-radius:9px;min-width:18px;height:18px;line-height:18px;text-align:center;font-size:11px;padding:0 4px;box-sizing:border-box}
+.vlist{display:flex;flex-direction:column;gap:12px}
+.vbal{font-size:26px;font-weight:600;margin:2px 0 8px}.vbal small{font-size:.55em;opacity:.8}
+.vmem{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.vmem .chip:not([data-w]){cursor:default}
+.vreq{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px}.vreq.ask{border-color:var(--ac);background:var(--acbg)}
+.vreq .hmid .sm{white-space:normal}.vact{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.vkey{margin-top:6px;font-size:12px}.box.wide{max-height:92vh;overflow:auto;box-sizing:border-box}
+.vown{width:110px;padding:5px 10px;border-radius:16px;font-size:12px}.vmem .chip[data-kick],.vmem .chip[data-part]{cursor:pointer}.vmem .chip[data-kick]:hover{border-color:var(--bad);color:var(--bad)}
+.vote{display:flex;align-items:center;gap:14px;margin-top:12px}.vote .tabs{flex:none;min-width:150px}.vbar{position:relative;height:6px;border-radius:3px;background:var(--line);margin-top:6px}.vbar i{display:block;height:100%;border-radius:3px;background:var(--ac)}.vbar u{position:absolute;top:-3px;width:2px;height:12px;background:var(--tx)}

@@ -11,4 +11,4 @@ pub mod tx;
 pub use block::{Block, Header};
 pub use chain::{Accepted, BlockError, Chain, LIGHT_ALGO, NodeError, Pow, TxError};
 pub use mempool::{Mempool, MempoolError};
-pub use tx::{NodeOp, NodeTx, Transfer, Tx};
+pub use tx::{Auth, Multi, NodeOp, NodeTx, Transfer, Tx, VaultAct, VaultAuth};

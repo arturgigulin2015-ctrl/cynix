@@ -146,6 +146,80 @@ impl Offer {
     }
 }
 
+/// Сейф с меняющимся составом (SPEC 2.6). Ключ — адрес сейфа.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vault {
+    /// Правило подписей (`nxc_consensus::vault::Rule`): число и знаменатель доли (0 — просто число).
+    pub rule: (u8, u8),
+    /// Участников не больше; 0 — без ограничения (действует общий предел сети).
+    pub max: u16,
+    pub name: Vec<u8>,
+    /// По возрастанию, без повторов.
+    pub members: Vec<PublicKey>,
+}
+
+impl Vault {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut b = vec![self.rule.0, self.rule.1];
+        b.extend_from_slice(&self.max.to_le_bytes());
+        b.push(self.name.len() as u8);
+        b.extend_from_slice(&self.name);
+        b.extend_from_slice(&(self.members.len() as u16).to_le_bytes());
+        b.extend(self.members.iter().flatten());
+        b
+    }
+
+    fn read(r: &mut Reader) -> Option<Self> {
+        let rule = (r.byte()?, r.byte()?);
+        let max = u16::from_le_bytes([r.byte()?, r.byte()?]);
+        let n = usize::from(r.byte()?);
+        let name = r.take(n)?.to_vec();
+        let n = u16::from_le_bytes([r.byte()?, r.byte()?]);
+        let members = (0..n).map(|_| r.key()).collect::<Option<_>>()?;
+        Some(Self { rule, max, name, members })
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let mut r = Reader(b);
+        let v = Self::read(&mut r)?;
+        r.0.is_empty().then_some(v)
+    }
+
+    pub fn has(&self, key: &PublicKey) -> bool {
+        self.members.binary_search(key).is_ok()
+    }
+}
+
+/// Замок на монеты (SPEC 2.7). Ключ — номер замка.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lock {
+    /// Кто запер; ему монеты вернутся после срока.
+    pub owner: PublicKey,
+    /// Кто может забрать, если знает секрет.
+    pub to: PublicKey,
+    pub amount: u64,
+    /// SHA-256 секрета.
+    pub hash: Hash,
+    /// Срок: unix-секунды по медианному времени цепи.
+    pub until: u64,
+}
+
+impl Lock {
+    pub fn bytes(&self) -> Vec<u8> {
+        [&self.owner[..], &self.to, &self.amount.to_le_bytes(), &self.hash, &self.until.to_le_bytes()].concat()
+    }
+
+    fn read(r: &mut Reader) -> Option<Self> {
+        Some(Self { owner: r.key()?, to: r.key()?, amount: r.u64()?, hash: r.key()?, until: r.u64()? })
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let mut r = Reader(b);
+        let l = Self::read(&mut r)?;
+        r.0.is_empty().then_some(l)
+    }
+}
+
 /// Награда, которая станет доступна на высоте `unlock`.
 pub type Maturing = Vec<(PublicKey, u64)>;
 
@@ -158,6 +232,9 @@ pub struct Undo {
     nodes: Vec<(PublicKey, Option<NodeEntry>)>,
     proved: Vec<(PublicKey, bool)>,
     offers: Vec<(Hash, Option<Offer>)>,
+    locks: Vec<(Hash, Option<Lock>)>,
+    /// Каждый сейф — один раз за блок: запись бывает большой.
+    vaults: HashMap<PublicKey, Option<Vault>>,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +297,10 @@ pub struct State {
     proved: BTreeSet<PublicKey>,
     /// Рынок: номер предложения → предложение (SPEC 4.5).
     offers: BTreeMap<Hash, Offer>,
+    /// Сейфы (SPEC 2.6) и хеш каждой записи — чтобы не хешировать все составы на каждом блоке.
+    vaults: BTreeMap<PublicKey, (Vault, Hash)>,
+    /// Замки (SPEC 2.7): номер → запись.
+    locks: BTreeMap<Hash, Lock>,
     journal: Option<Undo>,
 }
 
@@ -240,6 +321,8 @@ impl State {
             nodes: BTreeMap::new(),
             proved: BTreeSet::new(),
             offers: BTreeMap::new(),
+            vaults: BTreeMap::new(),
+            locks: BTreeMap::new(),
             journal: None,
         }
     }
@@ -385,6 +468,40 @@ impl State {
         };
     }
 
+    pub fn vault(&self, address: &PublicKey) -> Option<&Vault> {
+        self.vaults.get(address).map(|v| &v.0)
+    }
+
+    pub fn vaults(&self) -> impl Iterator<Item = (&PublicKey, &Vault)> {
+        self.vaults.iter().map(|(k, v)| (k, &v.0))
+    }
+
+    pub fn set_vault(&mut self, address: PublicKey, v: Vault) {
+        if let Some(j) = &mut self.journal {
+            j.vaults.entry(address).or_insert_with(|| self.vaults.get(&address).map(|v| v.0.clone()));
+        }
+        let h = hash(&v.bytes());
+        self.vaults.insert(address, (v, h));
+    }
+
+    pub fn lock(&self, id: &Hash) -> Option<&Lock> {
+        self.locks.get(id)
+    }
+
+    pub fn locks(&self) -> impl Iterator<Item = (&Hash, &Lock)> {
+        self.locks.iter()
+    }
+
+    pub fn set_lock(&mut self, id: Hash, l: Option<Lock>) {
+        let prev = match l {
+            Some(l) => self.locks.insert(id, l),
+            None => self.locks.remove(&id),
+        };
+        if let Some(j) = &mut self.journal {
+            j.locks.push((id, prev));
+        }
+    }
+
     /// Начать запись изменений одного блока.
     pub fn begin(&mut self) {
         self.journal = Some(Undo::default());
@@ -429,6 +546,17 @@ impl State {
                 None => self.offers.remove(&k),
             };
         }
+        for (k, prev) in undo.locks.into_iter().rev() {
+            self.set_lock(k, prev);
+        }
+        for (k, prev) in undo.vaults {
+            match prev {
+                Some(v) => self.set_vault(k, v),
+                None => {
+                    self.vaults.remove(&k);
+                }
+            }
+        }
     }
 
 
@@ -436,7 +564,7 @@ impl State {
     /// созревающие награды, реестр узлов, ответившие. Все числа little-endian.
     pub fn encode(&self) -> Vec<u8> {
         let mut o = Vec::with_capacity(16 + self.accounts.len() * 48);
-        o.extend_from_slice(b"NXCS2");
+        o.extend_from_slice(b"NXCS4");
         let mut acc: Vec<_> = self.accounts.iter().collect();
         acc.sort_unstable_by_key(|(k, _)| **k);
         o.extend_from_slice(&(acc.len() as u64).to_le_bytes());
@@ -469,15 +597,28 @@ impl State {
             o.extend_from_slice(k);
             o.extend_from_slice(&of.bytes());
         }
+        o.extend_from_slice(&(self.vaults.len() as u64).to_le_bytes());
+        for (k, (v, _)) in &self.vaults {
+            o.extend_from_slice(k);
+            o.extend_from_slice(&v.bytes());
+        }
+        o.extend_from_slice(&(self.locks.len() as u64).to_le_bytes());
+        for (k, l) in &self.locks {
+            o.extend_from_slice(k);
+            o.extend_from_slice(&l.bytes());
+        }
         o
     }
 
     /// Состояние из байтов `encode`; `None` — файл испорчен.
     pub fn decode(b: &[u8]) -> Option<Self> {
-        // NXCS1 — снимки до рынка (J-083): без предложений.
-        let (v2, rest) = match b.strip_prefix(b"NXCS2") {
-            Some(r) => (true, r),
-            None => (false, b.strip_prefix(b"NXCS1")?),
+        // NXCS1 — снимки до рынка (J-083): без предложений; NXCS2 — до сейфов (J-134); NXCS3 — до замков (J-137).
+        let (version, rest) = match b.split_at_checked(5)? {
+            (b"NXCS4", r) => (4, r),
+            (b"NXCS3", r) => (3, r),
+            (b"NXCS2", r) => (2, r),
+            (b"NXCS1", r) => (1, r),
+            _ => return None,
         };
         let mut r = Reader(rest);
         let mut s = Self::new();
@@ -504,11 +645,25 @@ impl State {
         for _ in 0..r.u64()? {
             s.proved.insert(r.key()?);
         }
-        if v2 {
+        if version >= 2 {
             for _ in 0..r.u64()? {
                 let id = r.key()?;
                 let o = Offer::read(&mut r)?;
                 s.offers.insert(id, o);
+            }
+        }
+        if version >= 3 {
+            for _ in 0..r.u64()? {
+                let k = r.key()?;
+                let v = Vault::read(&mut r)?;
+                s.set_vault(k, v);
+            }
+        }
+        if version >= 4 {
+            for _ in 0..r.u64()? {
+                let k = r.key()?;
+                let l = Lock::read(&mut r)?;
+                s.locks.insert(k, l);
             }
         }
         r.0.is_empty().then_some(s)
@@ -554,8 +709,23 @@ impl State {
             n.extend_from_slice(&e.bytes());
             n.push(u8::from(self.proved.contains(k)));
         }
+        let mut base = self.root_without_vaults(&accounts, &m, &n);
+        // Замки, как и сейфы, входят в корень, только когда они есть (J-137).
+        if !self.locks.is_empty() {
+            let list: Vec<u8> = self.locks.iter().flat_map(|(k, l)| [k.to_vec(), l.bytes()]).flatten().collect();
+            base = hash_parts(&[b"nxc-locks", &base, &hash(&list)]);
+        }
+        if self.vaults.is_empty() {
+            return base;
+        }
+        // Сейфы входят в корень, только когда они есть: старые блоки не меняются (J-134).
+        let list: Vec<u8> = self.vaults.iter().flat_map(|(k, (_, h))| [*k, *h]).flatten().collect();
+        hash_parts(&[b"nxc-vaults", &base, &hash(&list)])
+    }
+
+    fn root_without_vaults(&self, accounts: &Hash, m: &[u8], n: &[u8]) -> Hash {
         if self.offers.is_empty() {
-            return hash_parts(&[b"nxc-state", &accounts, &self.globals.bytes(), &hash(&m), &hash(&n)]);
+            return hash_parts(&[b"nxc-state", accounts, &self.globals.bytes(), &hash(m), &hash(n)]);
         }
         // Рынок входит в корень, только когда есть предложения: старые блоки не меняются (J-083).
         let mut o = Vec::new();
@@ -563,7 +733,7 @@ impl State {
             o.extend_from_slice(k);
             o.extend_from_slice(&of.bytes());
         }
-        hash_parts(&[b"nxc-state", &accounts, &self.globals.bytes(), &hash(&m), &hash(&n), &hash(&o)])
+        hash_parts(&[b"nxc-state", accounts, &self.globals.bytes(), &hash(m), &hash(n), &hash(&o)])
     }
 }
 
@@ -604,6 +774,66 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vaults_in_root_snapshot_and_undo() {
+        let v = |n: u8| Vault { rule: (1, 2), max: 9, name: "Банка".into(), members: (1..=n).map(|i| [i; 32]).collect() };
+        let mut s = State::new();
+        let empty = s.root();
+        s.begin();
+        s.set_vault([7; 32], v(1));
+        s.set_vault([7; 32], v(2));
+        let first = s.commit();
+        let two = s.root();
+        assert_ne!(two, empty);
+        let mut copy = State::decode(&s.encode()).unwrap();
+        assert_eq!((copy.root(), copy.vault(&[7; 32])), (two, Some(&v(2))));
+        s.begin();
+        s.set_vault([7; 32], v(3));
+        s.set_vault([7; 32], v(4));
+        let second = s.commit();
+        assert_ne!(s.root(), two);
+        s.revert(second);
+        assert_eq!(s.root(), two);
+        s.revert(first);
+        assert_eq!(s.root(), empty);
+        assert!(v(3).has(&[2; 32]) && !v(3).has(&[4; 32]));
+        // Снимок прошлой версии (без сейфов) по-прежнему читается.
+        let mut old = s.encode();
+        old.truncate(old.len() - 16);
+        old[4] = b'2';
+        assert!(State::decode(&old).is_some());
+    }
+
+    #[test]
+    fn locks_in_root_snapshot_and_undo() {
+        let l = |amount| Lock { owner: [1; 32], to: [2; 32], amount, hash: [3; 32], until: 9 };
+        let mut s = State::new();
+        let empty = s.root();
+        s.begin();
+        s.set_lock([7; 32], Some(l(1)));
+        let first = s.commit();
+        let one = s.root();
+        assert_ne!(one, empty);
+        let mut copy = State::decode(&s.encode()).unwrap();
+        assert_eq!((copy.root(), copy.lock(&[7; 32])), (one, Some(&l(1))));
+        s.begin();
+        s.set_lock([7; 32], None);
+        s.set_lock([8; 32], Some(l(2)));
+        s.set_lock([8; 32], None);
+        let second = s.commit();
+        assert_eq!(s.root(), empty);
+        s.revert(second);
+        assert_eq!(s.root(), one);
+        s.revert(first);
+        assert_eq!(s.root(), empty);
+        assert_eq!(Lock::from_bytes(&l(5).bytes()), Some(l(5)));
+        // Снимок без замков (NXCS3) читается.
+        let mut old = s.encode();
+        old.truncate(old.len() - 8);
+        old[4] = b'3';
+        assert!(State::decode(&old).is_some());
+    }
 
     fn addr(i: u64) -> PublicKey {
         hash(&i.to_le_bytes())

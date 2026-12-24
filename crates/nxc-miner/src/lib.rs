@@ -31,6 +31,19 @@ pub fn compact(target: &[u8; 32]) -> u32 {
     (size << 24) | mantissa
 }
 
+/// Сеть ещё не запущена — текст для человека; `None` — майнить можно. До даты запуска узлы не
+/// примут ни одного блока (`Params::genesis_time`), и работа пропала бы зря.
+pub fn not_launched(p: &nxc_consensus::Params) -> Option<String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if p.launched(now) {
+        return None;
+    }
+    Some(match p.launch_time() {
+        Some(t) => format!("сеть ещё не запущена: до запуска {} мин", (t - now).div_ceil(60)),
+        None => "сеть ещё не запущена: дата запуска не назначена".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

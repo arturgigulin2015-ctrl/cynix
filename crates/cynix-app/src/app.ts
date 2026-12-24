@@ -5,6 +5,9 @@
 type J = Record<string, any>;
 const invoke: (cmd: string, args?: J) => Promise<any> = (window as any).__TAURI__.core.invoke;
 
+/** Кошелёк на сайте (J-140, web/wallet): те же экраны без узла и майнинга; команды выполняет `shim.js`. */
+const WEB: J | undefined = (window as any).CYNIX_WEB;
+
 async function call(prog: 'node' | 'miner' | 'wallet', cmd: string): Promise<J> {
   try { return JSON.parse(await invoke('call', { prog, cmd })); }
   catch (e) { return { ok: false, text: String(e) }; }
@@ -106,7 +109,7 @@ function setTheme(t: string) {
 setTheme(localStorage.getItem('theme') || 'dark');
 
 // ---------- вход ----------
-function lockBox(html: string) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}</div>`; addEyes($('lock')); }
+function lockBox(html: string) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}${S.info.ok ? `<div class="locknet">${netTabs()}</div>` : ''}</div>`; bindNetTabs(); addEyes($('lock')); }
 /** Кнопка «показать пароль» у каждого поля пароля (J-117, как `--show-passwords` у кошелька). */
 function addEyes(root: HTMLElement) {
   root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(inp => {
@@ -127,6 +130,37 @@ async function loadWallets() { const r = await call('wallet', 'wallets'); S.wall
 /** Открытый кошелёк в списке: по отметке программы (после пароля) или по пути файла (до пароля). */
 const isCurrent = (w: J) => w.current === true || w.current === 'true' || (!!S.openPath && w.path === S.openPath);
 function current(): J | undefined { return S.wallets.find(isCurrent); }
+
+/** Тестовая / основная сеть: у каждой свои кошельки, цепь и папка. */
+const isMain = () => S.info.network === 'mainnet';
+const netName = () => isMain() ? t('NET_MAIN') : S.info.network === 'testnet' ? t('NET_TEST') : String(S.info.network || '').toUpperCase();
+function netTabs(): string {
+  if (!yes(S.info.can_switch)) return `<b>${esc(netName())}</b>`;
+  return `<div class="tabs nets"><span class="${isMain() ? '' : 'on'}" data-net="testnet">${t('NET_TEST')}</span><span class="${isMain() ? 'on' : ''}" data-net="mainnet">${t('NET_MAIN')}</span></div>`;
+}
+function bindNetTabs() {
+  document.querySelectorAll<HTMLElement>('[data-net]').forEach(el => el.onclick = () => { if (el.dataset.net !== S.info.network) askNetwork(el.dataset.net!); });
+}
+/** Почему в основной сети пока нельзя майнить и переводить; пусто — сеть работает. */
+function launchNote(): string {
+  if (yes(S.info.launched)) return '';
+  const at = Number(S.info.launch_time);
+  return at ? t('NET_LAUNCH_AT', new Date(at * 1000).toLocaleString(lang())) : t('NET_NOT_LAUNCHED');
+}
+function askNetwork(net: string) {
+  if (S.sending) return toast(t('WAIT_TRANSFER'));
+  const main = net === 'mainnet';
+  modal(`<div class="h" style="margin-bottom:10px">${t(main ? 'NET_TO_MAIN' : 'NET_TO_TEST')}</div><div class="mu">${t(main ? 'NET_TO_MAIN_HINT' : 'NET_TO_TEST_HINT')}</div>
+   ${isOn(S.miner) ? `<div class="mu" style="margin-top:8px">${t('NET_STOPS_MINING')}</div>` : ''}<div class="err" id="neterr"></div>
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="netno">${t('CANCEL')}</button><button class="btn" id="netyes">${t('NET_SWITCH')}</button></div>`);
+  $('netno').onclick = closeModal;
+  $('netyes').onclick = async () => {
+    const b = $('netyes') as HTMLButtonElement; b.disabled = true; b.textContent = t('NET_SWITCHING');
+    const r = JSON.parse(await invoke('set_network', { net }));
+    if (r.ok) return location.reload();
+    b.disabled = false; b.textContent = t('NET_SWITCH'); $('neterr').textContent = r.text || t('ERR_GENERIC');
+  };
+}
 
 async function start() {
   S.info = JSON.parse(await invoke('info'));
@@ -182,15 +216,16 @@ function showSecondPassword() {
 }
 
 function showList() {
+  if (WEB) document.body.classList.toggle('hasw', S.wallets.length > 0);
   const rows = S.wallets.filter(w => w.exists !== false && w.exists !== 'false').map((w, i) => `<div class="wr" data-i="${i}">${avatar(w.name, w.address, 32)}<div><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu sm">${esc(short(w.address))}</div></div></div>`).join('');
-  lockBox(`<div style="font-weight:500;margin-bottom:10px">${t('WALLETS_ON_DEVICE')}</div>
+  lockBox(`${WEB ? webIntro() : ''}<div style="font-weight:500;margin-bottom:10px">${t(WEB ? 'WEB_WALLETS_HERE' : 'WALLETS_ON_DEVICE')}</div>
    ${rows || `<div class="mu sm" style="margin-bottom:8px">${t('NO_WALLETS')}</div>`}
    <div style="border-top:1px solid var(--line);margin:10px 0"></div>
    <div class="wr" id="new"><span class="ac">＋</span>${t('CREATE_NEW')}</div>
    <div class="wr" id="rest"><span class="ac">⚿</span>${t('RESTORE_WORDS')}</div>
    <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`);
   document.querySelectorAll<HTMLElement>('#box .wr[data-i]').forEach(el => el.onclick = () => openPath(S.wallets[Number(el.dataset.i)].path));
-  $('new').onclick = showCreate; $('rest').onclick = () => showRestore(); $('file').onclick = showFile;
+  $('new').onclick = showCreate; $('rest').onclick = () => showRestore(); $('file').onclick = WEB ? webPickFile : showFile;
 }
 
 async function openPath(path: string) {
@@ -225,7 +260,7 @@ function newWalletForm(title: string, extra: string, button: string, onGo: (name
    <div id="twobox" style="display:none"><div class="mu sm" style="margin-bottom:6px">${t('TWO_PASSWORDS_HINT')}</div>
     <input class="inp" id="q1" type="password" placeholder="${t('SECOND_PASSWORD')}"><div style="height:8px"></div>
     <input class="inp" id="q2" type="password" placeholder="${t('SECOND_PASSWORD_AGAIN')}"></div>
-   <div class="mu sm" style="margin-top:10px">${t('FILE_SAVED_TO', esc(S.info.dir))}</div>
+   <div class="mu sm" style="margin-top:10px">${WEB ? t('WEB_FILE_NEXT') : t('FILE_SAVED_TO', esc(S.info.dir))}</div>
    <div class="err" id="err"></div>
    <button class="btn" style="width:100%" id="go">${button}</button>
    <div style="margin-top:12px"><span class="lk" id="back">${t('BACK')}</span></div>`);
@@ -314,16 +349,66 @@ function showRestore() {
 
 /** Вошли: запомнить кошелёк, добавить в список (если новый), убрать размытие. */
 async function entered(address: string, fresh: boolean, name = '') {
+  vaults = []; vaultSig = ''; vaultAt = 0;
   S.address = address.toUpperCase(); S.recent = [];
   await invoke('wallet_remember');
   await loadWallets();
   if (!current()) { await call('wallet', `wallet_add ${name}`); await loadWallets(); }
   S.name = current()?.name || name || t('WALLET_DEFAULT_NAME');
+  if (WEB && fresh) await webSaveStep();
   document.body.classList.remove('locked'); $('lock').innerHTML = '';
   renderWho(); go('wallet'); poll();
   nodeAutostart();
   call('node', `watch ${S.address}`);
   if (fresh) toast(t('WALLET_SAVED'));
+}
+
+// ---------- сайт: файл кошелька и предупреждения (J-140) ----------
+/** На iPhone сайт с экрана «Домой» хранит данные отдельно от Safari — добавлять его надо до создания кошелька. */
+function webIntro(): string {
+  const ios = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const home = (navigator as any).standalone === true || matchMedia('(display-mode: standalone)').matches;
+  return `<div class="weblogo"><img src="logo.png" alt=""><b>Cynix</b></div>${ios && !home ? `<div class="khint">${ic('info', 16)}<span>${t('WEB_IOS_HOME')}</span></div>` : ''}`;
+}
+const webFile = () => current()?.path || S.openPath;
+const webSaved = () => localStorage.getItem('saved:' + webFile()) === '1';
+/** Отдать файл человеку: где браузер умеет — он сам выбирает папку. `started` — ушёл в загрузки, итог странице не виден. */
+async function webDownload(): Promise<'saved' | 'started' | 'cancelled'> {
+  const blob: Blob = await invoke('file_get', { path: webFile() }), w = window as any;
+  if (w.showSaveFilePicker) {
+    try {
+      const h = await w.showSaveFilePicker({ suggestedName: webFile() }), out = await h.createWritable();
+      await out.write(blob); await out.close(); return 'saved';
+    } catch (e) { if ((e as Error).name === 'AbortError') return 'cancelled'; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = webFile(); a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return 'started';
+}
+/** Обязательный шаг после создания: без файла или слов очистка браузера стирает кошелёк. */
+function webSaveStep(): Promise<void> {
+  return new Promise(done => {
+    lockBox(`<div style="font-weight:500">${ic('shield', 18)} ${t('WEB_SAVE_TITLE')}</div>
+     <div class="mu sm" style="margin:8px 0">${t('WEB_SAVE_TEXT')}</div>
+     <div class="khint">${ic('info', 16)}<span>${t('WEB_CACHE_WARN')}</span></div>
+     <button class="btn" style="width:100%;margin-top:8px" id="dl">${t('WEB_SAVE_FILE')}</button>
+     <button class="gh" style="width:100%;margin-top:8px;justify-content:center" id="go" disabled>${t('WEB_SAVED_YES')}</button>`);
+    const ok = () => { localStorage.setItem('saved:' + webFile(), '1'); navigator.storage?.persist?.().catch(() => {}); done(); };
+    $('dl').onclick = async () => { const r = await webDownload(); if (r === 'saved') ok(); else if (r === 'started') ($('go') as HTMLButtonElement).disabled = false; };
+    $('go').onclick = ok;
+  });
+}
+function webPickFile() {
+  const i = document.createElement('input'); i.type = 'file';
+  i.onchange = async () => {
+    const f = i.files?.[0]; if (!f) return;
+    const r = await invoke('file_put', { name: fileName(f.name.replace(/\.nxcw$/i, '')), data: await f.arrayBuffer() });
+    if (!r.ok) return toast(t('WEB_BAD_FILE'));
+    localStorage.setItem('saved:' + r.path, '1');
+    navigator.storage?.persist?.().catch(() => {});
+    openPath(r.path);
+  };
+  i.click();
 }
 
 async function logout() {
@@ -340,6 +425,7 @@ const I: Record<string, string> = {
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/>',
   mine: '<path d="M3 21l8.5-8.5M14 3.5c2.6.2 4.8 1.6 6 3.8-2.2-1-4.6-1.1-6.8-.3M12.5 5.5l3.2 3.2"/><circle cx="17.5" cy="17.5" r="3.5"/><path d="M17.5 16v3"/>',
   net: '<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><circle cx="12" cy="12.5" r="1.6"/><path d="M12 7.2v3.7M10.7 13.5l-4 3M13.3 13.5l4 3"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
   clock: '<path d="M3.5 12a8.5 8.5 0 102.5-6L3.5 8.5"/><path d="M3.5 4v4.5H8M12 7.5V12l3 2"/>',
   chev: '<path d="M6 9l6 6 6-6"/>',
   ne: '<path d="M7 17L17 7M8 7h9v9"/>', sw: '<path d="M17 7L7 17M16 17H7V8"/>',
@@ -431,18 +517,19 @@ function squareImage(f: File, size: number): Promise<string> {
   });
 }
 
-const NAV: [string, string, string, boolean?][] = [['wallet', 'wallet', 'NAV_WALLET'], ['history', 'clock', 'NAV_HISTORY'],
+const NAV: [string, string, string, boolean?][] = [['wallet', 'wallet', 'NAV_WALLET'], ['history', 'clock', 'NAV_HISTORY'], ['vault', 'shield', 'NAV_VAULT'],
   ['earn', '', 'NAV_EARN'], ['mining', 'mine', 'NAV_MINING', true], ['node', 'net', 'NAV_NODE', true], ['market', 'store', 'NAV_MARKET'], ['', '', ''], ['info', 'info', 'NAV_INFO'], ['settings', 'gear', 'NAV_SETTINGS']];
-const READY = new Set(['wallet', 'history', 'receive', 'send', 'mining', 'node', 'info', 'settings']);
+const READY = new Set(['wallet', 'history', 'vault', 'receive', 'send', 'mining', 'node', 'info', 'settings']);
+const WEB_PAGES = new Set(['wallet', 'history', 'vault', 'settings']);
 const PARENT: J = { receive: 'wallet', send: 'wallet' };
 function renderNav() {
   const on = PARENT[S.page] || S.page;
-  $('nav').innerHTML = NAV.map(([p, icon, key, sub]) => {
+  $('nav').innerHTML = (WEB ? NAV.filter(n => WEB_PAGES.has(n[0])) : NAV).map(([p, icon, key, sub]) => {
     if (!p) return '<div class="grow"></div>';
     if (sub && (p === 'mining' || p === 'node') && !S.earn) return '';
     if (p === 'earn') return `<div class="sect" data-p="earn"><span>${t(key)}</span><span class="chev${S.earn ? ' open' : ''}">${ic('chev', 15)}</span></div>`;
     const cls = ['it', sub ? 'sub' : '', p === on ? 'on' : '', READY.has(p) ? '' : 'soon'].join(' ');
-    return `<div class="${cls}" data-p="${p}">${icon ? ic(icon, 18) : ''}<span>${t(key)}</span></div>`;
+    return `<div class="${cls}" data-p="${p}">${icon ? ic(icon, 18) : ''}<span>${t(key)}</span>${p === 'vault' && toSign() ? `<b class="cnt">${toSign()}</b>` : ''}</div>`;
   }).join('');
   document.querySelectorAll<HTMLElement>('#nav .it, #nav .sect').forEach(el => el.onclick = () => {
     if (el.dataset.p === 'earn') { S.earn = !S.earn; renderNav(); } else go(el.dataset.p!);
@@ -456,7 +543,7 @@ function go(p: string) {
 }
 
 // ---------- экраны ----------
-const PAGES: Record<string, () => void> = { node: pageNode, mining: pageMining, wallet: pageWallet, history: pageHistory, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings };
+const PAGES: Record<string, () => void> = { node: pageNode, mining: pageMining, wallet: pageWallet, history: pageHistory, vault: pageVault, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings };
 
 function soon() { $('page').innerHTML = `<div class="card"><div class="h">${t('SOON')}</div><div class="mu" style="margin-top:6px">${t('SOON_TEXT')}</div></div>`; }
 
@@ -479,13 +566,14 @@ function heroSub(): string {
   return extra || '&nbsp;';
 }
 function pageWallet() {
-  $('page').innerHTML = `<div class="hero">
-    <div class="hero-top">${avatar(S.name, S.address, 30)}<span>${esc(S.name)}</span><span class="tagw">${esc((S.info.network || '').toUpperCase())}</span></div>
+  $('page').innerHTML = `${launchNote() ? `<div class="card ac">${launchNote()}</div>` : ''}${WEB && !webSaved() ? `<div class="khint" id="wsave" style="cursor:pointer">${ic('info', 16)}<span>${t('WEB_NOT_SAVED')}</span></div>` : ''}<div class="hero">
+    <div class="hero-top">${avatar(S.name, S.address, 30)}<span>${esc(S.name)}</span><span class="tagw">${esc(netName())}</span></div>
     <div class="hlbl">${t('BALANCE')}</div><div id="bal">${heroAmount()}</div>
     <div class="acts"><button class="pill" id="s">${ic('ne', 18)}${t('SEND')}</button><button class="pill" id="r">${ic('sw', 18)}${t('RECEIVE')}</button></div>
    </div>
    <div class="card"><div class="ctitle"><b>${t('RECENT')}</b><span class="link" id="all">${t('ALL_ARROW')}</span></div><div id="recent">${historyRows(S.recent.slice(0, 10), false) || emptyHistory()}</div></div>`;
   $('s').onclick = () => go('send'); $('r').onclick = () => go('receive'); $('all').onclick = () => go('history');
+  const ws = document.getElementById('wsave'); if (ws) ws.onclick = () => go('settings');
   renderMini();
   loadRecent();
 }
@@ -494,9 +582,11 @@ function pageWallet() {
 const KIND: J = {
   in: ['down', 'ok', 'K_IN'], out: ['up', 'tx', 'K_OUT'], self: ['swap', 'mu', 'K_SELF'], reward: ['pick', 'ac', 'K_REWARD'],
   node_register: ['shield', 'ac', 'K_NODE_REGISTER'], node_register_free: ['net', 'ac', 'K_NODE_REGISTER_FREE'], node_exit: ['shield', 'mu', 'K_NODE_EXIT'], node_proof: ['shield', 'mu', 'K_NODE_PROOF'],
+  vault_create: ['shield', 'ac', 'K_VAULT_CREATE'], vault_add: ['plus', 'ok', 'K_VAULT_ADD'], vault_remove: ['minus', 'mu', 'K_VAULT_REMOVE'],
+  lock_out: ['lock', 'ac', 'K_LOCK_OUT'], lock_in: ['lock', 'ac', 'K_LOCK_IN'], lock_claim: ['lock', 'ok', 'K_LOCK_CLAIM'], lock_taken: ['lock', 'mu', 'K_LOCK_TAKEN'],
   offer_open: ['store', 'ac', 'K_OFFER_OPEN'], offer_cancel: ['store', 'mu', 'K_OFFER_CANCEL'], offer_take: ['store', 'ac', 'K_OFFER_TAKE'], deal_done: ['store', 'ok', 'K_DEAL_DONE'],
 };
-const GROUP: J = { in: 'in', out: 'out', self: 'out', reward: 'reward', node_register: 'node', node_register_free: 'node', node_exit: 'node', node_proof: 'node', offer_open: 'market', offer_cancel: 'market', offer_take: 'market', deal_done: 'market' };
+const GROUP: J = { in: 'in', out: 'out', self: 'out', reward: 'reward', node_register: 'node', node_register_free: 'node', node_exit: 'node', node_proof: 'node', lock_out: 'market', lock_in: 'market', lock_claim: 'market', lock_taken: 'market', offer_open: 'market', offer_cancel: 'market', offer_take: 'market', deal_done: 'market' };
 function dayName(ts: number): string {
   if (!ts) return t('PENDING_GROUP');
   const d = new Date(ts * 1000), now = new Date(), y = new Date(now.getTime() - 86_400_000);
@@ -513,9 +603,9 @@ function historyRows(list: J[], days: boolean): string {
     const ripe = e.kind === 'reward' && e.matured === true;
     const title = ripe ? (many ? t('REWARDS_MATURED_N', e.count) : t('K_REWARD_MATURED')) : many ? t('REWARDS_N', e.count) : title0;
     if (days) { const d = dayName(Number(e.time)); if (d !== last) { out += `<div class="day">${esc(d)}</div>`; last = d; } }
-    const sign = e.kind === 'in' || e.kind === 'reward' ? '+' : e.kind === 'out' || e.kind === 'offer_open' ? '−' : '';
+    const sign = e.kind === 'in' || e.kind === 'reward' ? '+' : e.kind === 'out' || e.kind === 'offer_open' || e.kind === 'lock_out' ? '−' : '';
     const time = e.pending ? t('WAITS_BLOCK') : new Date(Number(e.time) * 1000).toLocaleString(lang(), days ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    const sub = [e.peer ? t(e.kind === 'in' ? 'FROM_X' : 'TO_X', short(e.peer)) : ripe ? (many ? t('AVAILABLE_RANGE', e.from_height, e.height) : t('AVAILABLE_AT', e.height)) : many ? t('BLOCKS_RANGE', e.from_height, e.height) : t('BLOCK_N', e.height), time, nonzero(e.fee) ? t('FEE_X', nice(e.fee_nxc)) : ''].filter(Boolean).join(' · ');
+    const sub = [e.peer ? t(['in', 'lock_in', 'lock_claim'].includes(e.kind) ? 'FROM_X' : 'TO_X', short(e.peer)) : ripe ? (many ? t('AVAILABLE_RANGE', e.from_height, e.height) : t('AVAILABLE_AT', e.height)) : many ? t('BLOCKS_RANGE', e.from_height, e.height) : t('BLOCK_N', e.height), time, nonzero(e.fee) ? t('FEE_X', nice(e.fee_nxc)) : ''].filter(Boolean).join(' · ');
     const tag = e.maturing ? `<div class="tagm">${t('TAG_MATURING')}</div>` : e.pending ? `<div class="tagm">${t('TAG_QUEUED')}</div>` : '';
     out += `<div class="hrow" title="${esc(e.tx)}"><div class="hic c-${color}">${ic(icon, 17)}</div><div class="hmid"><div>${esc(title)}</div><div class="mu sm">${esc(sub)}</div></div>
       <div class="hamt"><div class="${sign === '+' ? (e.maturing ? 'mu' : 'ok') : ''}">${nonzero(e.amount) ? `${sign}${amt(e.amount_nxc)} <small>NXC</small>` : ''}</div>${tag}</div></div>`;
@@ -574,18 +664,19 @@ function pageReceive() {
     <div class="qrbox">${qrSvg(addr)}<div class="qrlogo">${avatar(S.name, S.address, 40)}</div></div>
     <div class="mono addr">${esc(addr.slice(0, 6))}<span class="mu">${esc(addr.slice(6, -6))}</span>${esc(addr.slice(-6))}</div>
     <div style="display:flex;gap:8px;justify-content:center"><button class="btn" id="copy">${ic('copy', 16)}${t('COPY_ADDRESS')}</button></div>
-   </div>
+   </div>${WEB ? webMineCard() : `
    <div class="ctitle" style="margin:6px 2px 0"><b>${t('OTHER_WAYS')}</b></div>
    <div class="ways">
     <div class="way" data-p="market"><div class="hic c-ac">${ic('store', 18)}</div><div><b>${t('WAY_MARKET')}</b><div class="mu sm">${t('WAY_MARKET_HINT')}</div></div></div>
     <div class="way" data-p="mining"><div class="hic c-ac">${ic('pick', 18)}</div><div><b>${t('WAY_MINING')}</b><div class="mu sm">${t('WAY_MINING_HINT')}</div></div></div>
     <div class="way" data-p="node"><div class="hic c-ac">${ic('shield', 18)}</div><div><b>${t('WAY_NODE')}</b><div class="mu sm">${t('WAY_NODE_HINT')}</div></div></div>
-   </div>`;
+   </div>`}`;
   $('copy').onclick = async () => {
     try { await navigator.clipboard.writeText(addr); toast(t('ADDRESS_COPIED')); }
     catch { const r = document.createRange(); r.selectNodeContents(document.querySelector('.addr')!); getSelection()?.removeAllRanges(); getSelection()?.addRange(r); toast(t('ADDRESS_SELECTED')); }
   };
-  document.querySelectorAll<HTMLElement>('.way').forEach(w => w.onclick = () => go(w.dataset.p!));
+  bindWebMine();
+  document.querySelectorAll<HTMLElement>('.way[data-p]').forEach(w => w.onclick = () => go(w.dataset.p!));
 }
 
 // ---------- QR: из фото и с камеры ----------
@@ -705,6 +796,254 @@ async function doSend() {
   poll();
 }
 
+// ---------- сейф: счёт с несколькими подписями (SPEC 2.5, J-133) ----------
+let vaults: J[] = [], vaultErr = '', vaultSig = '', vaultAt = 0;
+const toSign = () => vaults.reduce((n, v) => n + (v.requests || []).filter((q: J) => !yes(q.signed_by_me) && !yes(q.ready)).length + openJoins(v).length, 0);
+async function loadVaults() {
+  const r = await call('wallet', 'multi_list'); vaultAt = Date.now();
+  const before = toSign();
+  if (r.ok) { vaults = r.items || []; vaultErr = ''; } else vaultErr = r.error === 'node_old' ? t('VAULT_NODE_OLD') : walletErr(r);
+  const sig = JSON.stringify([vaults, vaultErr]);
+  if (sig === vaultSig) return;
+  vaultSig = sig; renderNav();
+  if (toSign() > before) toast(t('VAULT_NEW_REQUEST'));
+  if (S.page === 'vault') drawVaults();
+}
+function vaultName(v: J): string { return String(v.name || '') || t(yes(v.saved) ? 'NAV_VAULT' : 'VAULT_FROM_OTHER'); }
+/** Чей адрес: свой, известный кошелёк этого устройства или просто сокращённый адрес. */
+function whose(a: string): string {
+  if (a === S.address.toUpperCase()) return t('VAULT_ME');
+  const w = S.wallets.find(w => String(w.address).toUpperCase() === a);
+  return w?.name ? String(w.name) : short(a);
+}
+function pageVault() {
+  $('page').innerHTML = `<div class="card"><div class="ctitle"><div class="h">${ic('shield')}${t('NAV_VAULT')}</div><div style="display:flex;gap:8px"><button class="gh" id="vjoin">${ic('plus', 15)}${t('VAULT_ADD')}</button><button class="btn" id="vnew">${ic('shield', 15)}${t('VAULT_CREATE')}</button></div></div>
+   <div class="mu sm">${t('VAULT_ABOUT')}</div></div><div id="vlist" class="vlist"></div>`;
+  $('vnew').onclick = vaultCreate; $('vjoin').onclick = vaultJoin;
+  drawVaults(); loadVaults();
+}
+function drawVaults() {
+  const box = document.getElementById('vlist'); if (!box) return;
+  box.innerHTML = (vaultErr ? `<div class="card bad">${esc(vaultErr)}</div>` : '') + (vaults.length || vaultErr ? '' : `<div class="card mu">${t(vaultAt ? 'VAULT_EMPTY' : 'LOADING')}</div>`)
+   + vaults.map((v, i) => {
+    const signed = new Set<string>();
+    const reqs = (v.requests || []).map((q: J, k: number) => {
+      (q.signers || []).forEach((a: string) => signed.add(a));
+      const mine = yes(q.signed_by_me), ready = yes(q.ready);
+      const days = Math.max(1, Math.ceil((Number(q.expires) - Date.now() / 1000) / 86400));
+      return `<div class="vreq${!mine && !ready ? ' ask' : ''}"><div class="hic c-ac">${ic(q.act === 'add' ? 'plus' : q.act === 'remove' ? 'minus' : 'ne', 17)}</div><div class="hmid"><div>${q.act === 'add' ? `<b>${t('VAULT_LET_IN')}</b> ${esc(joinName(v, q.to))}` : q.act === 'remove' ? `<b>${t('VAULT_KICK')}</b> ${esc(whose(q.to))}` : `<b>${amt(q.amount_nxc)} NXC</b> → ${esc(whose(q.to))}`}</div>
+        <div class="mu sm">${t('VAULT_SIGNED_N', q.signed, v.need)}: ${esc((q.signers || []).map(whose).join(', '))} · ${t('VAULT_DAYS', days)}</div></div>
+        ${ready ? `<button class="gh" data-sign="${i}:${k}">${t('VAULT_RESEND')}</button>` : mine ? `<span class="mu sm">${t('VAULT_WAIT_OTHERS')}</span>` : `<button class="btn" data-sign="${i}:${k}">${t('VAULT_SIGN')}</button>`}</div>`;
+    }).join('');
+    const open = yes(v.open);
+    if (yes(v.waiting)) return `<div class="card"><div class="ctitle"><div class="h">${esc(vaultName(v))}<span class="badge">${t('VAULT_WAITING')}</span></div><span class="mono mu sm">${esc(short(v.address))}</span></div>
+      <div class="mu sm">${t('VAULT_WAITING_HINT', vaultPeople(v), vaultRule(v))}</div></div>`;
+    const asks = openJoins(v).map(j => { const k = v.joins.indexOf(j); return `<div class="vreq ask"><div class="hic c-ac">${ic('plus', 17)}</div><div class="hmid"><div><b>${esc(j.name || short(j.key))}</b> ${t('VAULT_ASKS')}</div><div class="mu sm mono">${esc(short(j.key))}</div></div>
+      <button class="gh" data-no="${i}:${k}">${t('VAULT_DECLINE')}</button><button class="btn" data-in="${i}:${k}">${t('VAULT_LET_IN')}</button></div>`; }).join('');
+    const shown = v.members.slice(0, 12), more = v.members.length - shown.length;
+    return `<div class="card"><div class="ctitle"><div class="h">${esc(vaultName(v))}<span class="badge">${t('VAULT_M_OF_N', v.need, v.members.length)}</span></div><span class="mono mu sm">${esc(short(v.address))}</span></div>
+     <div class="vbal">${amt(v.balance_nxc)} <small>NXC</small></div>
+     ${open ? `<div class="mu sm">${t('VAULT_PEOPLE_NOW')}: ${esc(vaultPeople(v))} · ${t('VAULT_HOW_MANY').toLowerCase()}: ${esc(vaultRule(v))}</div>` : ''}
+     <div class="vmem">${shown.map((a: string) => `<span class="chip" title="${esc(a)}"${open && v.members.length > 1 ? ` data-kick="${i}:${esc(a)}"` : ''}>${esc(whose(a))}</span>`).join('')}${more > 0 ? `<span class="chip">+${more}</span>` : ''}</div>
+     ${asks ? `<div class="lbl">${t('VAULT_JOINS')}</div>${asks}` : ''}
+     ${reqs ? `<div class="lbl">${t('VAULT_REQUESTS')}</div>${reqs}${v.requests.length > 1 ? `<div class="mu sm">${t('VAULT_ONE_PASSES')}</div>` : ''}` : ''}
+     <div class="vact"><button class="btn" data-act="pay:${i}">${ic('ne', 15)}${t('SEND')}</button><button class="gh" data-act="in:${i}">${ic('sw', 15)}${t('VAULT_TOP_UP')}</button><button class="gh" data-act="hist:${i}">${ic('clock', 15)}${t('NAV_HISTORY')}</button>
+      ${open ? `<button class="gh" data-act="invite:${i}">${ic('plus', 15)}${t('VAULT_INVITE')}</button>` : yes(v.saved) ? `<span class="link" style="margin-left:auto" data-act="del:${i}">${t('VAULT_REMOVE')}</span>` : `<button class="gh" style="margin-left:auto" data-act="keep:${i}">${t('VAULT_KEEP')}</button>`}</div></div>`;
+  }).join('');
+  box.querySelectorAll<HTMLElement>('[data-sign]').forEach(b => b.onclick = () => { const [i, k] = b.dataset.sign!.split(':').map(Number); vaultSign(vaults[i], vaults[i].requests[k]); });
+  box.querySelectorAll<HTMLElement>('[data-in]').forEach(b => b.onclick = () => { const [i, k] = b.dataset.in!.split(':').map(Number); vaultAccept(vaults[i], vaults[i].joins[k]); });
+  box.querySelectorAll<HTMLElement>('[data-no]').forEach(b => b.onclick = () => {
+    const [i, k] = b.dataset.no!.split(':').map(Number);
+    localStorage.setItem('vault_hidden', JSON.stringify([...hiddenJoins(), joinId(vaults[i], vaults[i].joins[k])].slice(-200)));
+    drawVaults(); renderNav();
+  });
+  box.querySelectorAll<HTMLElement>('[data-kick]').forEach(b => b.onclick = () => { const [i, a] = b.dataset.kick!.split(':'); vaultKick(vaults[Number(i)], a); });
+  box.querySelectorAll<HTMLElement>('[data-act]').forEach(b => b.onclick = async () => {
+    const [what, i] = b.dataset.act!.split(':'), v = vaults[Number(i)];
+    if (what === 'pay') vaultPay(v);
+    else if (what === 'invite') vaultInvite(v);
+    else if (what === 'in') vaultTopUp(v);
+    else if (what === 'hist') vaultHistory(v);
+    else if (what === 'keep') { await call('wallet', `multi_create ${v.need} ${v.members.join(',')} ${t('NAV_VAULT')}`); loadVaults(); }
+    else vaultRemove(v);
+  });
+}
+const mhead = (title: string) => `<div class="ctitle"><div class="h">${title}</div><span class="link" id="cx">${ic('x')}</span></div>`;
+
+/** Новый сейф: сколько людей и сколько подписей — на выбор; людей впускают потом, по адресу сейфа. */
+function vaultCreate() {
+  modal(`${mhead(t('VAULT_CREATE_TITLE'))}
+   <div class="way" id="vopen" style="margin-bottom:10px"><div class="hic c-ac">${ic('plus', 18)}</div><div><b>${t('VAULT_KIND_OPEN')}</b><div class="mu sm">${t('VAULT_KIND_OPEN_HINT')}</div></div></div>
+   <div class="way" id="vfixed"><div class="hic c-ac">${ic('shield', 18)}</div><div><b>${t('VAULT_KIND_FIXED')}</b><div class="mu sm">${t('VAULT_KIND_FIXED_HINT')}</div></div></div>`, true);
+  $('cx').onclick = closeModal; $('vopen').onclick = vaultCreateOpen; $('vfixed').onclick = vaultCreateFixed;
+}
+/** Постоянный состав (SPEC 2.5): адреса и число подписей задаются сразу, в цепь ничего не пишется.
+ *  Так делается сейф фонда — адрес можно получить и до запуска сети. */
+function vaultCreateFixed() {
+  modal(`${mhead(t('VAULT_KIND_FIXED'))}
+   <div class="lbl">${t('VAULT_NAME')}</div><input class="inp" id="vn" maxlength="30" placeholder="${t('VAULT_NAME_HINT')}">
+   <div class="lbl">${t('VAULT_ADDRESSES')}</div><textarea class="inp mono" id="vkeys" rows="5" spellcheck="false" style="resize:vertical">${esc(S.address.toUpperCase())}\n</textarea>
+   <div class="lbl">${t('VAULT_HOW_MANY')}</div><input class="inp" id="vcount" type="number" min="1" max="7" value="2">
+   <div class="khint" style="margin-top:10px">${ic('info', 16)}<span id="vex">${t('VAULT_FIXED_HINT')}</span></div>
+   <div class="err" id="verr"></div><button class="btn" id="vgo" style="width:100%">${t('VAULT_CREATE')}</button>`, true);
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = async () => {
+    const keys = ($('vkeys') as HTMLTextAreaElement).value.split(/[\s,;]+/).filter(Boolean).join(',');
+    const r = await call('wallet', `multi_create ${Number(($('vcount') as HTMLInputElement).value) || 0} ${keys || '-'} ${($('vn') as HTMLInputElement).value.trim() || t('NAV_VAULT')}`);
+    if (!r.ok) { $('verr').textContent = vaultWhy(r); return; }
+    modal(`${mhead(t('VAULT_FIXED_DONE'))}<div class="mu sm" style="margin-bottom:10px">${t('VAULT_FIXED_CHECK')}</div><div class="mono addr">${esc(r.address)}</div><button class="btn" id="vcopy" style="width:100%">${ic('copy', 16)}${t('COPY_ADDRESS')}</button>`, true);
+    $('cx').onclick = closeModal; $('vcopy').onclick = async () => { await navigator.clipboard.writeText(r.address).catch(() => {}); toast(t('ADDRESS_COPIED')); };
+    loadVaults();
+  };
+}
+function vaultCreateOpen() {
+  let limited = false, share = false, part = '1/2';
+  modal(`${mhead(t('VAULT_CREATE_TITLE'))}
+   <div class="lbl">${t('VAULT_NAME')}</div><input class="inp" id="vn" maxlength="30" placeholder="${t('VAULT_NAME_HINT')}">
+   <div class="lbl">${t('VAULT_PEOPLE')}</div><div class="tabs seg" id="vlim"></div><input class="inp" id="vmax" type="number" min="1" max="1000" value="5" style="margin-top:6px">
+   <div class="lbl">${t('VAULT_HOW_MANY')}</div><div class="tabs seg" id="vkind"></div>
+   <input class="inp" id="vcount" type="number" min="1" max="100" value="2" style="margin-top:6px">
+   <div id="vparts"><div class="vmem">${['1/4', '1/3', '1/2', '2/3', '1/1'].map(p => `<span class="chip" data-part="${p}">${p === '1/1' ? t('VAULT_ALL') : p}</span>`).join('')}<input class="inp vown" id="vown" placeholder="${t('VAULT_OWN_PART')}"></div></div>
+   <div class="khint" style="margin-top:10px">${ic('info', 16)}<span id="vex"></span></div>
+   <div class="err" id="verr"></div><button class="btn" id="vgo" style="width:100%">${t('VAULT_CREATE')}</button>`, true);
+  const val = (id: string) => ($(id) as HTMLInputElement).value.trim();
+  const rule = () => share ? val('vown') || part : val('vcount');
+  const draw = () => {
+    $('vlim').innerHTML = `<span class="${limited ? '' : 'on'}">${t('VAULT_UNLIMITED')}</span><span class="${limited ? 'on' : ''}">${t('VAULT_LIMITED')}</span>`;
+    $('vkind').innerHTML = `<span class="${share ? '' : 'on'}">${t('VAULT_BY_COUNT')}</span><span class="${share ? 'on' : ''}">${t('VAULT_BY_SHARE')}</span>`;
+    const [l0, l1] = Array.from($('vlim').children) as HTMLElement[], [k0, k1] = Array.from($('vkind').children) as HTMLElement[];
+    l0.onclick = () => { limited = false; draw(); }; l1.onclick = () => { limited = true; draw(); };
+    k0.onclick = () => { share = false; draw(); }; k1.onclick = () => { share = true; draw(); };
+    $('vmax').style.display = limited ? '' : 'none'; $('vcount').style.display = share ? 'none' : ''; $('vparts').style.display = share ? '' : 'none';
+    document.querySelectorAll<HTMLElement>('[data-part]').forEach(c => c.classList.toggle('on', !val('vown') && c.dataset.part === part));
+    // Пример для людей: само правило считает сеть.
+    const people = limited ? Math.max(1, Number(val('vmax')) || 1) : 10, [a, b] = rule().split('/').map(Number);
+    const need = b ? Math.ceil(people * a / b) : Math.min(a, people);
+    $('vex').textContent = t('VAULT_EXAMPLE', people, need > 0 ? need : '?');
+  };
+  draw();
+  ['vmax', 'vcount', 'vown'].forEach(id => { $(id).oninput = draw; });
+  document.querySelectorAll<HTMLElement>('[data-part]').forEach(c => c.onclick = () => { part = c.dataset.part!; ($('vown') as HTMLInputElement).value = ''; draw(); });
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = async () => {
+    const max = limited ? val('vmax') : '0';
+    if (!/^\d+(\/\d+)?$/.test(rule()) || !/^\d+$/.test(max) || (limited && Number(max) < 1)) { $('verr').textContent = t('VAULT_BAD_RULE'); return; }
+    vaultRun(`vault_create ${rule()} ${max} ${val('vn') || t('NAV_VAULT')}`, 'vex', () => { closeModal(); toast(t('VAULT_CREATED')); });
+  };
+}
+/** Команда, которая может ждать блока: кнопка гаснет, пояснение в `note` меняется, ошибка — под ним. */
+async function vaultRun(cmd: string, note: string, done: (r: J) => void, waits = true) {
+  ($('vgo') as HTMLButtonElement).disabled = true; $('verr').textContent = '';
+  if (waits) $(note).textContent = t('VAULT_SENDING');
+  S.sending = true;
+  const r = await call('wallet', cmd).finally(() => { S.sending = false; });
+  const err = document.getElementById('verr');
+  if (r.ok) done(r); else if (err) { err.textContent = vaultWhy(r); ($('vgo') as HTMLButtonElement).disabled = false; } else toast(vaultWhy(r));
+  loadVaults(); poll();
+}
+/** Добавить чужой сейф: адрес → что это за сейф → заявка, которую одобряют участники. */
+function vaultJoin() {
+  modal(`${mhead(t('VAULT_JOIN_TITLE'))}<div class="lbl">${t('VAULT_ADDRESS')}</div><input class="inp mono" id="vaddr" placeholder="${t('ADDRESS_PLACEHOLDER')}">
+   <div class="err" id="verr"></div><button class="btn" id="vgo" style="width:100%">${t('VAULT_PAY_NEXT')}</button>`, true);
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = async () => {
+    const a = ($('vaddr') as HTMLInputElement).value.trim();
+    if (!a || /\s/.test(a)) { $('verr').textContent = t('ERR_BAD_ADDRESS'); return; }
+    const r = await call('wallet', `vault_info ${a}`);
+    if (!document.getElementById('verr')) return;
+    if (!r.ok || yes(r.member)) { $('verr').textContent = vaultWhy(r.ok ? { error: 'already_member' } : r); return; }
+    modal(`${mhead(t('VAULT_JOIN_TITLE'))}<div class="row"><span class="mu">${t('VAULT_NAME')}</span><b>${esc(r.name)}</b></div>
+     <div class="row"><span class="mu">${t('VAULT_PEOPLE_NOW')}</span><span>${esc(vaultPeople(r))}</span></div><div class="row"><span class="mu">${t('VAULT_HOW_MANY')}</span><span>${esc(vaultRule(r))}</span></div>
+     <div class="lbl">${t('VAULT_YOUR_NAME')}</div><input class="inp" id="vyou" maxlength="30" value="${esc(S.name)}">
+     <div class="khint" style="margin-top:10px">${ic('info', 16)}<span id="vst">${t('VAULT_JOIN_HINT')}</span></div>
+     <div class="err" id="verr"></div><button class="btn" id="vgo" style="width:100%">${t('VAULT_ASK_IN')}</button>`, true);
+    $('cx').onclick = closeModal;
+    $('vgo').onclick = () => vaultRun(`vault_join ${a} ${($('vyou') as HTMLInputElement).value.trim()}`, 'vst', () => { closeModal(); toast(t('VAULT_ASKED')); }, false);
+  };
+}
+const vaultRule = (v: J) => String(v.rule) === '1/1' ? t('VAULT_ALL') : String(v.rule).includes('/') ? t('VAULT_RULE_SHARE', v.rule) : t('VAULT_RULE_COUNT', v.rule);
+const vaultPeople = (v: J) => Number(v.max) ? t('VAULT_M_OF_N', v.people, v.max) : `${v.people} · ${t('VAULT_UNLIMITED').toLowerCase()}`;
+/** Отклонённые заявки прячет только это окно: остальные участники решают сами. */
+const joinId = (v: J, j: J) => `${v.address}:${j.key}:${j.time}`;
+const hiddenJoins = (): string[] => { try { return JSON.parse(localStorage.getItem('vault_hidden') || '[]'); } catch { return []; } };
+/** Заявки, на которые ещё никто не ответил: начатые одобрения показаны среди запросов на подпись. */
+function openJoins(v: J): J[] {
+  if (yes(v.waiting)) return [];
+  const hidden = hiddenJoins();
+  return (v.joins || []).filter((j: J) => !hidden.includes(joinId(v, j)) && !(v.requests || []).some((q: J) => q.act === 'add' && q.to === j.key));
+}
+function vaultAccept(v: J, j: J) {
+  vaultConfirm(v, { act: 'add', to: j.key, name: j.name }, `vault_accept ${v.address} ${j.key}`, Number(v.need) <= 1);
+}
+function vaultKick(v: J, a: string) {
+  if (Number(v.people) < 2) return;
+  vaultConfirm(v, { act: 'remove', to: a }, `vault_kick ${v.address} ${a}`, Number(v.need) <= 1);
+}
+/** Имя из заявки: участники видят, кого впускают. */
+function joinName(v: J, a: string): string { const j = (v.joins || []).find((j: J) => j.key === a); return j?.name ? `${j.name} (${short(a)})` : whose(a); }
+function vaultInvite(v: J) {
+  modal(`${mhead(t('VAULT_INVITE_TITLE'))}<div class="mu sm" style="margin-bottom:10px">${t('VAULT_INVITE_HINT')}</div><div class="recv" style="padding:0"><div class="qrbox">${qrSvg(v.address)}</div><div class="mono addr">${esc(v.address)}</div>
+   <button class="btn" id="vcopy">${ic('copy', 16)}${t('COPY_ADDRESS')}</button></div>`, true);
+  $('cx').onclick = closeModal;
+  $('vcopy').onclick = () => navigator.clipboard.writeText(v.address).then(() => toast(t('ADDRESS_COPIED')), () => toast(t('ERR_GENERIC')));
+}
+function vaultTopUp(v: J) {
+  modal(`${mhead(t('VAULT_TOP_UP'))}<div class="recv" style="padding:0"><div class="qrbox">${qrSvg(v.address)}</div><div class="mono addr">${esc(v.address)}</div>
+   <div style="display:flex;gap:8px"><button class="gh" id="vcopy">${ic('copy', 16)}${t('COPY_ADDRESS')}</button><button class="btn" id="vfrom">${t('VAULT_FROM_WALLET')}</button></div></div>`, true);
+  $('cx').onclick = closeModal;
+  $('vcopy').onclick = () => navigator.clipboard.writeText(v.address).then(() => toast(t('ADDRESS_COPIED')), () => toast(t('ERR_GENERIC')));
+  $('vfrom').onclick = () => { closeModal(); go('send'); ($('to') as HTMLInputElement).value = v.address; ($('amt') as HTMLInputElement).focus(); };
+}
+function vaultPay(v: J) {
+  modal(`${mhead(t('VAULT_PAY_TITLE'))}<div class="mu sm">${esc(vaultName(v))}: ${esc(v.balance_nxc)} NXC</div>
+   <div class="lbl">${t('SEND_TO')}</div><input class="inp mono" id="vto" placeholder="${t('ADDRESS_PLACEHOLDER')}">
+   <div class="lbl">${t('AMOUNT')}</div><div class="amtbox"><input class="inp" id="vamt" placeholder="0.00"><span class="npill">NXC</span></div>
+   <div class="err" id="verr"></div><div class="khint">${ic('info', 16)}<span>${t('VAULT_PAY_HINT', v.need)}</span></div>
+   <button class="btn" id="vgo" style="width:100%">${t('VAULT_PAY_NEXT')}</button>`, true);
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = async () => {
+    const to = ($('vto') as HTMLInputElement).value.trim(), sum = ($('vamt') as HTMLInputElement).value.trim().replace(',', '.').replace(/\s/g, '');
+    if (!to || !sum || /\s/.test(to)) { $('verr').textContent = t('VAULT_FILL_ALL'); return; }
+    const f = await call('wallet', `multi_fee ${v.address} ${to} ${sum}`);
+    if (!document.getElementById('verr')) return;
+    if (!f.ok) { $('verr').textContent = vaultWhy(f); return; }
+    vaultConfirm(v, { to: to.toUpperCase(), amount_nxc: sum, fee_nxc: f.fee_nxc }, `multi_pay ${v.address} ${to} ${sum}`, Number(v.need) === 1);
+  };
+}
+function vaultSign(v: J, q: J) { vaultConfirm(v, q, `multi_sign ${q.id}`, yes(q.ready) || Number(q.signed) + 1 >= Number(v.need)); }
+function vaultWhy(r: J): string {
+  const m: J = { bad_address: 'ERR_BAD_ADDRESS', bad_amount: 'ERR_BAD_AMOUNT', not_enough_funds: 'VAULT_NOT_ENOUGH', same_request: 'VAULT_SAME', bad_request: 'VAULT_GONE', not_stored: 'VAULT_NOT_STORED', node_old: 'VAULT_NODE_OLD', timeout: 'VAULT_TIMEOUT',
+    bad_rule: 'VAULT_BAD_RULE', bad_members: 'VAULT_BAD_MEMBERS', no_vault: 'VAULT_NONE', already_member: 'VAULT_ALREADY', vault_full: 'VAULT_FULL', not_member: 'VAULT_NOT_MEMBER' };
+  return m[r.error] ? t(m[r.error]) : walletErr(r);
+}
+/** Последний взгляд перед подписью: адрес целиком. `last` — после неё перевод уходит в сеть. */
+function vaultConfirm(v: J, q: J, cmd: string, last: boolean) {
+  const person = q.act === 'add' || q.act === 'remove';
+  const about = person
+    ? `<div class="lbl">${t(q.act === 'add' ? 'VAULT_WHO_IN' : 'VAULT_WHO_OUT')}</div>${q.name ? `<b>${esc(q.name)}</b>` : ''}`
+    : `<div class="row"><span class="mu">${t('AMOUNT')}</span><b>${esc(q.amount_nxc)} NXC</b></div><div class="row"><span class="mu">${t('FEE')}</span><span>${esc(q.fee_nxc)} NXC</span></div><div class="lbl">${t('SEND_TO')}</div>`;
+  modal(`${mhead(t(q.act === 'add' ? 'VAULT_CHECK_IN' : q.act === 'remove' ? 'VAULT_CHECK_OUT' : 'VAULT_CHECK'))}<div class="row"><span class="mu">${t(person ? 'NAV_VAULT' : 'VAULT_FROM')}</span><b>${esc(vaultName(v))}</b></div>
+   ${about}<div class="mono addr" style="margin:4px 0 10px;max-width:none">${esc(q.to)}</div>
+   <div class="khint">${ic('info', 16)}<span id="vst">${t(person ? (q.act === 'add' ? 'VAULT_IN_HINT' : 'VAULT_OUT_HINT') : last ? 'VAULT_LAST_HINT' : 'VAULT_FIRST_HINT')}</span></div>
+   <div class="err" id="verr"></div><button class="btn" id="vgo" style="width:100%">${t(q.act === 'add' ? 'VAULT_LET_IN' : q.act === 'remove' ? 'VAULT_KICK' : last ? 'VAULT_SIGN_SEND' : 'VAULT_SIGN')}</button>`, true);
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = () => vaultRun(cmd, 'vst', r => {
+    closeModal();
+    toast(!yes(r.sent) ? t('VAULT_STORED') : person ? t(q.act === 'add' ? 'VAULT_NOW_IN' : 'VAULT_NOW_OUT') : r.seconds !== undefined ? t('DELIVERED_IN', r.seconds) : t('SENT'));
+  }, last);
+}
+async function vaultHistory(v: J) {
+  modal(`${mhead(t('NAV_HISTORY'))}<div id="vh" class="mu sm" style="max-height:50vh;overflow:auto">${t('LOADING')}</div>`, true);
+  $('cx').onclick = closeModal;
+  const r = await call('wallet', `history 0 50 ${v.address}`), el = document.getElementById('vh');
+  if (el) { el.className = ''; el.innerHTML = r.ok ? historyRows(r.items || [], false) || t('NO_HISTORY') : esc(walletErr(r)); }
+}
+function vaultRemove(v: J) {
+  modal(`${mhead(t('VAULT_REMOVE_TITLE'))}<div class="mu sm" style="margin-bottom:12px">${t('VAULT_REMOVE_HINT')}</div><button class="btn" id="vgo" style="width:100%">${t('VAULT_REMOVE')}</button>`);
+  $('cx').onclick = closeModal;
+  $('vgo').onclick = async () => { await call('wallet', `multi_remove ${v.address}`); closeModal(); loadVaults(); };
+}
+
 // ---------- майнинг (J-100) ----------
 /** Скорости за последние ~80 с — только для графика на экране. */
 let rates: number[] = [], mineTimer = 0, threadTimer = 0, miniOn = false;
@@ -749,7 +1088,9 @@ function pageMining() {
     <div class="card tile"><div class="mu sm">${t('MINE_MATURING')}</div><div class="tv" id="mmat">—</div><div class="mu sm">${t('MINE_MATURING_HINT')}</div></div>
     <div class="card tile"><div class="mu sm">${t('MINE_UPTIME')}</div><div class="tv" id="mup">—</div><div class="mu sm" id="malgo"></div></div>
    </div>
+   <div id="votes"></div>
    <div class="card mu sm">${t('MINE_ABOUT')}</div>`;
+  loadVotes();
   $('pw').onclick = toggleMining;
   // Адрес награды (J-116: майнер принимает любой) — запоминается для этого кошелька; изменили во время майнинга — перезапуск.
   $('mto').onchange = () => {
@@ -771,12 +1112,34 @@ function pageMining() {
   mineTimer = window.setInterval(() => { if (S.page !== 'mining' && !miniOn) return clearInterval(mineTimer); refreshMining(); }, 2000);
   clearInterval(upTimer); upTimer = window.setInterval(tickUptime, 250);
 }
+let votesAt = 0;
+/** Что меняет предложение — простыми словами (название приходит из `params.rs`). */
+const VOTE_ABOUT: Record<string, string> = { 'test-vote': 'VOTE_ABOUT_TEST_VOTE' };
+/** Голосование майнеров за обновления сети (SPEC 12): голос ставит наш узел в блоки, которые собирает. */
+async function loadVotes() {
+  const r = await call('node', 'votes'), box = document.getElementById('votes');
+  if (!box) return;
+  const items: J[] = (r.ok && r.items) || [];
+  if (!items.length) { box.innerHTML = ''; return; }
+  const days = (at: any) => { const m = Math.max(0, Number(at) - Number(r.height)) * Number(r.block_time_secs) / 60; return m < 2880 ? t('VOTE_HOURS', Math.ceil(m / 60)) : t('VOTE_DAYS', Math.ceil(m / 1440)); };
+  const about = (v: J) => VOTE_ABOUT[v.name] ? `<div class="mu sm">${t(VOTE_ABOUT[v.name])}</div>` : '';
+  const line = (v: J) => v.state === 'started' ? t('VOTE_STARTED', v.yes, v.blocks, v.percent, r.need_percent, days(r.window_end))
+    : v.state === 'locked_in' ? t('VOTE_LOCKED', days(v.at)) : v.state === 'defined' ? t('VOTE_DEFINED', days(v.at)) : t(v.state === 'active' ? 'VOTE_ACTIVE' : 'VOTE_FAILED');
+  box.innerHTML = `<div class="card"><div class="ctitle"><b>${t('VOTE_TITLE')}</b></div><div class="mu sm">${t('VOTE_HINT')}</div>
+   ${items.map((v, i) => `<div class="vote"><div class="hmid"><b>${esc(v.name)}</b>${about(v)}<div class="sm">${line(v)}</div>
+     ${v.state === 'started' ? `<div class="vbar"><i style="width:${Number(v.percent)}%"></i><u style="left:${Number(r.need_percent)}%"></u></div>` : ''}</div>
+     ${v.state === 'started' || v.state === 'defined' ? `<div class="tabs seg"><span class="${yes(v.vote) ? 'on' : ''}" data-vote="${i}:yes">${t('VOTE_YES')}</span><span class="${yes(v.vote) ? '' : 'on'}" data-vote="${i}:no">${t('VOTE_NO')}</span></div>` : ''}</div>`).join('')}</div>`;
+  box.querySelectorAll<HTMLElement>('[data-vote]').forEach(b => b.onclick = async () => {
+    const [i, v] = b.dataset.vote!.split(':'), a = await call('node', `vote ${items[Number(i)].name} ${v}`);
+    toast(a.ok ? t('VOTE_SAVED') : a.text || t('ERR_GENERIC')); loadVotes();
+  });
+}
 /** Куда идёт награда майнинга: заданный адрес или этот кошелёк. */
 function mineTo(): string { return localStorage.getItem('mine_to:' + S.address) || S.address; }
 async function restartMining() {
   await call('miner', 'stop');
   const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
-  if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.text || t('ERR_GENERIC'));
+  if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : r.text || t('ERR_GENERIC'));
   refreshMining();
 }
 async function toggleMining() {
@@ -784,7 +1147,7 @@ async function toggleMining() {
   if (isOn(S.miner)) { const r = await call('miner', 'stop'); toast(t('MINE_STOPPED', r.blocks_found ?? 0)); rates = []; }
   else {
     const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
-    if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.text || t('ERR_GENERIC')); else { localStorage.setItem('mine_addr', S.address); toast(t('MINE_STARTED')); }
+    if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : r.text || t('ERR_GENERIC')); else { localStorage.setItem('mine_addr', S.address); toast(t('MINE_STARTED')); }
   }
   if (b) b.disabled = false; await refreshMining();
 }
@@ -794,7 +1157,7 @@ async function refreshMining() {
   if (isOn(S.miner)) { const sec = Number(S.miner.seconds) || 0; if (sec >= upNow() || !upAt) { upBase = sec; upAt = performance.now(); } }
   else upAt = 0;
   if (isOn(S.miner)) { rates.push(Number(S.miner.hashrate) || 0); if (rates.length > 40) rates.shift(); }
-  if (S.page === 'mining') drawMining();
+  if (S.page === 'mining') { drawMining(); if (Date.now() - votesAt > 20000) { votesAt = Date.now(); loadVotes(); } }
   if (miniOn) drawMini();
   renderBar();
 }
@@ -1057,7 +1420,7 @@ function drawMiniNode() {
 function pageInfo() {
   const n = S.node, i = S.info;
   $('page').innerHTML = `<div class="card"><div class="h"><span class="ac">ⓘ</span>Cynix ${esc(i.version)}</div>
-   <div class="row"><span>${t('NETWORK')}</span><b>${i.network === 'testnet' ? t('TESTNET_NOTE') : esc(i.network)}</b></div>
+   <div class="row"><span>${t('NETWORK')}</span><b>${i.network === 'testnet' ? t('TESTNET_NOTE') : esc(netName())}</b></div>
    <div class="row"><span>${t('CHAIN_HEIGHT')}</span><b>${esc(n.height ?? '…')}</b></div>
    <div class="row"><span>${t('PEERS')}</span><b>${esc(n.peers ?? '…')}</b></div>
    <div class="row"><span>${t('KEEPERS')}</span><b>${esc(n.nodes ?? '…')}</b></div>
@@ -1066,17 +1429,20 @@ function pageInfo() {
 }
 
 function pageSettings() {
+  if (WEB) return webSettings();
   const dark = document.body.classList.contains('dark');
   const sw = (id: string, label: string, hint: string) => `<div class="row"><div><div>${label}</div><div class="mu sm">${hint}</div></div><div class="sw" id="${id}"></div></div>`;
   $('page').innerHTML = `<div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
    <div class="row"><span>${t('LANGUAGE')}</span><div class="tabs">${langs.map(l => `<span class="${l.code === curLang ? 'on' : ''}" data-lang="${esc(l.code)}">${esc(l.native_name)}</span>`).join('')}</div></div></div>
+   <div class="card"><b>${t('NETWORK')}</b><div class="row"><div class="mu sm" style="max-width:60%">${t(isMain() ? 'NET_MAIN_HINT' : 'NET_TEST_HINT')}</div>${netTabs()}</div>
+    ${launchNote() ? `<div class="sm ac">${launchNote()}</div>` : ''}</div>
    <div class="card"><b>${t('NAV_NODE')}</b>
     ${sw('sbg', t('SET_BACKGROUND'), t('SET_BACKGROUND_HINT'))}
     <div class="mu sm" id="sbgnow" style="margin:-2px 0 6px"></div>
     ${sw('snotify', t('SET_NOTIFY'), t('SET_NOTIFY_HINT'))}</div>
    <div class="card"><b>${t('WALLET_DEFAULT_NAME')}</b><div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>`;
   $('td').onclick = () => { setTheme('dark'); pageSettings(); }; $('tl').onclick = () => { setTheme('light'); pageSettings(); };
-  $('out').onclick = logout;
+  $('out').onclick = logout; bindNetTabs();
   document.querySelectorAll<HTMLElement>('[data-lang]').forEach(el => el.onclick = () => setLang(el.dataset.lang!));
   drawBgNotify();
   $('sbg').onclick = async () => {
@@ -1099,6 +1465,38 @@ function pageSettings() {
     drawBgNotify(); toast(r.ok ? t(on ? 'SET_NOTIFY_OFF' : 'SET_NOTIFY_ON') : (r.text || t('ERR_GENERIC')));
   };
 }
+/** Майнинг на сайте (J-142): отдельная страница без ключей, ей передаётся только адрес. Кнопка есть, пока
+ *  сеть сама говорит, что телефону это по силам. */
+let webMine = false;
+async function loadWebMine() {
+  if (!WEB?.mine) return;
+  const r = await fetch(new URL('api/status', new URL(WEB.gateway || '.', location.href))).then(x => x.json()).catch(() => null);
+  const was = webMine; if (r) webMine = r.ok === true && r.phone_mining === true;
+  if (was !== webMine && (S.page === 'receive' || S.page === 'settings') && S.address) PAGES[S.page]();
+}
+const webMineCard = () => webMine ? `<div class="way" id="wmine"><div class="hic c-ac">${ic('pick', 18)}</div><div><b>${t('WAY_MINING')}</b><div class="mu sm">${t('WEB_MINE_HINT')}</div></div></div>` : '';
+function bindWebMine() {
+  const el = document.getElementById('wmine');
+  if (el) el.onclick = () => window.open(new URL(WEB!.mine, location.href).href + `#${S.address.toUpperCase()}/${curLang}`, '_blank', 'noopener');
+}
+function webSettings() {
+  const dark = document.body.classList.contains('dark');
+  $('page').innerHTML = `<div class="card"><b>${t('WEB_COPY')}</b><div class="mu sm" style="margin:6px 0 10px">${t('WEB_CACHE_WARN')}</div>
+    <button class="btn" id="dl">${t('WEB_SAVE_FILE')}</button> <span class="sm ${webSaved() ? 'ok' : 'bad'}">${t(webSaved() ? 'WEB_COPY_YES' : 'WEB_COPY_NO')}</span></div>
+   <div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
+   <div class="row"><span>${t('LANGUAGE')}</span><div class="tabs">${langs.map(l => `<span class="${l.code === curLang ? 'on' : ''}" data-lang="${esc(l.code)}">${esc(l.native_name)}</span>`).join('')}</div></div></div>
+   <div class="card"><div class="row"><span>${t('NETWORK')}</span><b>${esc(netName())}</b></div>
+    ${WEB!.blocks ? `<div class="row"><span>${t('WEB_BLOCKS')}</span><a class="link" href="${esc(WEB!.blocks)}" target="_blank" rel="noopener">${esc(new URL(WEB!.blocks).host)}</a></div>` : ''}
+    <div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>
+   ${webMineCard()}
+   <div class="card mu sm">${t('WEB_SMALL_SUMS')}</div>`;
+  bindWebMine();
+  $('td').onclick = () => { setTheme('dark'); webSettings(); }; $('tl').onclick = () => { setTheme('light'); webSettings(); };
+  $('out').onclick = logout;
+  $('dl').onclick = async () => { if (await webDownload() !== 'cancelled') { localStorage.setItem('saved:' + webFile(), '1'); webSettings(); } };
+  document.querySelectorAll<HTMLElement>('[data-lang]').forEach(el => el.onclick = () => setLang(el.dataset.lang!));
+}
+
 /** Переключатели «узел в фоне» и «уведомления» — по настоящему состоянию (метка в папке, ответ узла). */
 async function drawBgNotify() {
   const [bg, nt] = await Promise.all([invoke('background', {}).catch(() => false), call('node', 'notify status')]);
@@ -1112,11 +1510,15 @@ async function drawBgNotify() {
 function renderBar() {
   if (miniOn) return;
   const n = S.node, m = S.miner;
-  const sync = !n.ok ? ['var(--bad)', t('BAR_NODE_DOWN')] : n.syncing === true || n.syncing === 'true' ? ['var(--ac)', t('BAR_SYNCING')] : ['var(--ok)', t('BAR_SYNCED')];
-  $('bar').innerHTML = `<span class="net">${esc((S.info.network || '').toUpperCase())}</span>
+  if (WEB) {
+    $('bar').innerHTML = `<span class="net${isMain() ? ' main' : ''}">${esc(netName())}</span><span><span class="dot" style="background:var(--${n.ok ? 'ok' : 'bad'})"></span>${t(n.ok ? 'WEB_ONLINE' : 'WEB_OFFLINE')}</span><span>${t('BAR_HEIGHT')} <b>${esc(n.height ?? '…')}</b></span>`;
+    return;
+  }
+  const sync = n.ok && !yes(S.info.launched) ? ['var(--ac)', t('BAR_NOT_LAUNCHED')] : !n.ok ? ['var(--bad)', t('BAR_NODE_DOWN')] : n.syncing === true || n.syncing === 'true' ? ['var(--ac)', t('BAR_SYNCING')] : ['var(--ok)', t('BAR_SYNCED')];
+  $('bar').innerHTML = `<span class="net${isMain() ? ' main' : ''}">${esc(netName())}</span>
    <span><span class="dot" style="background:${sync[0]}"></span>${sync[1]}</span>
    <span>${t('BAR_HEIGHT')} <b>${esc(n.height ?? '…')}</b></span><span>${t('BAR_PEERS', esc(n.peers ?? '…'))}</span><span>${t('BAR_KEEPERS', esc(n.nodes ?? '…'))}</span>
-   <span>${isOn(m) ? `<span class="ac link" id="barmine">${t('BAR_MINING', Number(m.hashrate || 0).toLocaleString(lang()))}</span>` : t('BAR_MINING_OFF')}</span>`;
+   <span>${isOn(m) ? `<span class="ac link" id="barmine">${t('BAR_MINING', Number(m.hashrate || 0).toLocaleString(lang()))}</span>` : t('BAR_MINING_OFF')}</span>${n.update ? `<span class="bad">${n.update === 'locked_in' ? t('BAR_UPDATE_SOON', Math.max(0, Number(n.update_at) - Number(n.height))) : t('BAR_UPDATE_VOTING')}</span>` : ''}`;
   const bm = document.getElementById('barmine'); if (bm) bm.onclick = () => go('mining');
 }
 let polling = false;
@@ -1131,6 +1533,8 @@ async function poll() {
       if (S.balance.ok && sub && was) sub.innerHTML = heroSub();
       else { const el = document.getElementById('bal'); if (el) el.innerHTML = heroAmount(); }
       renderMini();
+      // Запросы на подпись: на своём экране — сразу, иначе раз в 15 с — для метки в меню.
+      if (S.balance.ok && (S.page === 'vault' || Date.now() - vaultAt > 15000)) await loadVaults();
       if (S.page === 'wallet' && S.balance.ok && Number(S.balance.height) !== Number(S.histHeight)) loadRecent();
     }
     renderBar();
@@ -1145,6 +1549,7 @@ loadLang(localStorage.getItem('lang') || (navigator.language.startsWith('ru') ? 
   if (MINI === 'node') return startMiniNode();
   if (IS_MINI) return startMini();
   renderNav(); start();
+  if (WEB) { loadWebMine(); window.setInterval(loadWebMine, 600000); }
   // Вернулись из мини-окна — сразу свежие показатели.
   window.addEventListener('focus', () => { if (S.address && !S.sending) { poll(); if (S.page === 'mining') refreshMining(); } });
 });

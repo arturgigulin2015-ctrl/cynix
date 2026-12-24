@@ -1,0 +1,28 @@
+[package]
+name = "nxc-web-miner"
+description = "Майнер Cynix для страницы в браузере: только KawPoW, ключей нет (J-142)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nxc-chain = { path = "../nxc-chain" }
+nxc-consensus = { path = "../nxc-consensus" }
+nxc-crypto = { path = "../nxc-crypto" }
+nxc-p2p = { path = "../nxc-p2p" }
+nxc-pow = { path = "../nxc-pow" }
+wasm-bindgen = "0.2"
+
+# Случайных чисел майнер не берёт, но без источника `nxc-crypto` в браузер не собирается.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+
+# Не `workspace = true`: макрос wasm-bindgen сам пишет unsafe на границе со страницей.
+[lints.rust]
+unsafe_code = "deny"
+[lints.clippy]
+float_arithmetic = "deny"

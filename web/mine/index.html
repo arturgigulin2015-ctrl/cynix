@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Cynix — майнинг</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="logo.png"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="mine.css"></head>
+<body>
+<header><span class="brand"><img src="logo.png" alt=""><b>Cynix</b><span id="net"></span></span><div class="right"><a id="blocks" hidden></a><button id="lang"></button></div></header>
+<main class="narrow">
+ <div class="card center"><button id="go"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4l6 6M4 20l9-9M13 3c3 0 6 1 8 3-2-1-5-1-7 1"/></svg></button>
+  <h1 id="title"></h1><div class="mu" id="state" aria-live="polite"></div></div>
+ <div class="stats3"><div class="card"><span class="mu sm" id="l1"></span><b id="rate">0</b></div><div class="card"><span class="mu sm" id="l2"></span><b id="eta">—</b></div><div class="card"><span class="mu sm" id="l3"></span><b id="found">0</b></div></div>
+ <div class="card"><label for="addr" id="la"></label><input id="addr" autocomplete="off" autocapitalize="characters" spellcheck="false">
+  <label for="power" id="lp"></label><input id="power" type="range" min="1" step="1"></div>
+ <div class="card"><h2 id="lj"></h2><div id="log" class="sm"></div></div>
+ <div class="card mu sm" id="note"></div>
+</main>
+<script src="config.js"></script><script src="miner.js"></script><script src="app.js"></script>
+</body></html>

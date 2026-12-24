@@ -87,6 +87,15 @@ pub struct App {
     child: Option<Child>,
     input: Box<dyn Write + Send>,
     output: BufReader<Box<dyn Read + Send>>,
+    /// Версия из строки готовности: общение узлов, затем номер программы. Старые не называют первую — 0.
+    build: Vec<u64>,
+}
+
+/// Что новее: `[протокол, 0, 4, 2]`.
+fn build_of(ready: &Resp) -> Vec<u64> {
+    let version = ready.get("version");
+    let numbers = version.split('-').next().unwrap_or_default().split('.').map(|n| n.parse().unwrap_or(0));
+    std::iter::once(ready.get("protocol").parse().unwrap_or(0)).chain(numbers).collect()
 }
 
 impl App {
@@ -104,11 +113,12 @@ impl App {
             .map_err(|e| format!("не запустить {}: {e}", exe.display()))?;
         let input: Box<dyn Write + Send> = Box::new(child.stdin.take().ok_or("нет ввода")?);
         let output: Box<dyn Read + Send> = Box::new(child.stdout.take().ok_or("нет вывода")?);
-        let mut app = Self { name, child: Some(child), input, output: BufReader::new(output) };
+        let mut app = Self { name, child: Some(child), input, output: BufReader::new(output), build: Vec::new() };
         let first = app.read().map_err(|e| format!("{} не запустился: {e}; журнал {}", app.name, log.display()))?;
         if !first.ok() {
             return Err(format!("{}: {}", app.name, first.text()));
         }
+        app.build = build_of(&first);
         Ok(app)
     }
 
@@ -118,12 +128,13 @@ impl App {
         let sa: std::net::SocketAddr = addr.parse().map_err(|_| format!("адрес {addr}"))?;
         let s = std::net::TcpStream::connect_timeout(&sa, std::time::Duration::from_secs(2)).map_err(|e| format!("служба {addr}: {e}"))?;
         let w = s.try_clone().map_err(|e| e.to_string())?;
-        let mut app = Self { name: "nxc-node".into(), child: None, input: Box::new(w), output: BufReader::new(Box::new(s)) };
+        let mut app = Self { name: "nxc-node".into(), child: None, input: Box::new(w), output: BufReader::new(Box::new(s)), build: Vec::new() };
         writeln!(app.input, "{}", token.trim()).map_err(|e| e.to_string())?;
         let first = app.read()?;
         if !first.ok() {
             return Err(first.text());
         }
+        app.build = build_of(&first);
         Ok(app)
     }
 
@@ -177,6 +188,41 @@ pub fn expand(p: &str) -> PathBuf {
     }
 }
 
+/// Правила сети по имени; `None` — нет такой сети.
+pub const fn params(net: &str) -> Option<&'static nxc_consensus::Params> {
+    use nxc_consensus::params::{MAINNET, REGTEST, TESTNET};
+    match net.as_bytes() {
+        b"mainnet" => Some(&MAINNET),
+        b"testnet" => Some(&TESTNET),
+        b"regtest" => Some(&REGTEST),
+        _ => None,
+    }
+}
+
+/// Порты узла: у сетей разные, чтобы обе могли работать на одном компьютере.
+fn base_port(net: &str) -> u16 {
+    match net {
+        "mainnet" => 9_343,
+        "regtest" => 19_400,
+        _ => 9_333,
+    }
+}
+
+fn network_file() -> PathBuf {
+    expand("~/.cynix/network")
+}
+
+/// Сеть, выбранная человеком в настройках; пока не выбирал — тестовая.
+fn chosen_network() -> String {
+    std::fs::read_to_string(network_file()).ok().map(|s| s.trim().to_string()).filter(|s| s == "mainnet").unwrap_or_else(|| "testnet".into())
+}
+
+/// Запомнить выбранную сеть — для окна и лаунчера в терминале.
+pub fn choose_network(net: &str) -> Result<(), String> {
+    let f = network_file();
+    f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&f, format!("{net}\n"))).map_err(|e| format!("{}: {e}", f.display()))
+}
+
 /// Порт управления фоновой службой = порт узла + столько (9333 → 9433), J-122.
 pub const CONTROL_OFFSET: u16 = 100;
 
@@ -215,26 +261,41 @@ impl Core {
     /// `bin` — папка с программами. `note` — сообщение человеку (например, «это окно № 2»).
     pub fn start(args: &[String], bin: PathBuf, note: &mut dyn FnMut(&str)) -> Result<Self, String> {
         let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-        let net = get("--net").unwrap_or_else(|| "testnet".into());
-        if !matches!(net.as_str(), "regtest" | "testnet") {
-            return Err("сеть: regtest или testnet".into());
+        let net = get("--net").unwrap_or_else(chosen_network);
+        if params(&net).is_none() {
+            return Err("сеть: mainnet, testnet или regtest".into());
         }
-        let (host, base) = if net == "regtest" { ("127.0.0.1", 19_400u16) } else { ("0.0.0.0", 9_333) };
+        let (host, base) = (if net == "regtest" { "127.0.0.1" } else { "0.0.0.0" }, base_port(&net));
         // Фоновая служба узла уже работает (J-122) — подключаемся к ней, а не запускаем второй узел.
         if get("--dir").is_none() && get("--listen").is_none() {
             let dir = expand(&format!("~/.cynix/{net}"));
             let control = format!("127.0.0.1:{}", base + CONTROL_OFFSET);
-            if let Ok(node) = App::connect(&control, &dir.join("chain").join("control.token")) {
-                note("Cynix: подключаюсь к узлу, который работает в фоне.");
+            if let Ok(mut node) = App::connect(&control, &dir.join("chain").join("control.token")) {
                 let node_addr = format!("127.0.0.1:{base}");
                 let exe = |n: &str| bin.join(format!("{n}{}", std::env::consts::EXE_SUFFIX));
                 let miner = App::start(&exe("nxc-miner"), &["--net".into(), net.clone(), "--node".into(), node_addr.clone()], &dir.join("miner.log"))?;
-                return Ok(Self { net, dir, bin, node_addr, node, miner });
+                // В фоне остался узел прошлой версии: новый кошелёк с ним не договорится (J-138).
+                // Майнер — из нашей сборки, по нему и сравниваем. Более новый узел не трогаем.
+                if node.build >= miner.build {
+                    note("Cynix: подключаюсь к узлу, который работает в фоне.");
+                    return Ok(Self { net, dir, bin, node_addr, node, miner });
+                }
+                note("Cynix: в фоне старый узел — заменяю его новым.");
+                miner.close("quit");
+                node.call("stop");
+                drop(node);
+                let free = |port: u16| std::net::TcpListener::bind((host, port)).is_ok();
+                for _ in 0..200 {
+                    if free(base) && free(base + CONTROL_OFFSET) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
         }
-        // Второе окно в тестовой сети (J-085): порт занят первым — берём следующий порт и свою
+        // Второе окно (J-085): порт занят первым — берём следующий порт и свою
         // папку (`testnet-2`, …): своя цепь, свой кошелёк, свой список кошельков.
-        let copy = if get("--dir").is_none() && get("--listen").is_none() && net == "testnet" {
+        let copy = if get("--dir").is_none() && get("--listen").is_none() && net != "regtest" {
             (0..9u16).find(|k| std::net::TcpListener::bind((host, base + k)).is_ok()).unwrap_or(0)
         } else {
             0
@@ -301,6 +362,25 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Регрессия J-138: узел прошлой версии отличаем от своего, более новый — не старый.
+    #[test]
+    fn old_node_is_recognised() {
+        let b = |s: &str| build_of(&Resp(s.into()));
+        let mine = b(r#"{"ok":true,"version":"0.4.2-testnet","protocol":11}"#);
+        assert!(b(r#"{"ok":true,"version":"0.4.1-testnet"}"#) < mine);
+        assert!(b(r#"{"ok":true,"version":"0.4.2-testnet"}"#) < mine);
+        assert!(b(r#"{"ok":true,"version":"0.4.10-testnet","protocol":11}"#) > mine);
+        assert_eq!(b(r#"{"ok":true,"version":"0.4.2","protocol":11}"#), mine);
+    }
+
+    #[test]
+    fn networks_do_not_share_ports() {
+        // Второе окно берёт порты base..base+9, служба — порт + 100: сети не должны пересечься.
+        let all: Vec<u16> = ["mainnet", "testnet", "regtest"].iter().flat_map(|n| (0..9).flat_map(|k| [base_port(n) + k, base_port(n) + k + CONTROL_OFFSET])).collect();
+        assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len());
+        assert!(params("mainnet").is_some_and(|p| p.name == "mainnet") && params("bitcoin").is_none());
+    }
 
     #[test]
     fn reads_fields_and_lists() {

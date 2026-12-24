@@ -6,7 +6,8 @@ use nxc_consensus::Params;
 use nxc_consensus::amount::{format_atoms, parse_amount};
 use nxc_crypto::wallet_keys::{new_mnemonic, parse_address};
 use nxc_p2p::app::{Reply, Request, hex, serve};
-use nxc_wallet::{NodeClient, Wallet, keystore};
+use crate as nxc_wallet;
+use crate::{NodeClient, Wallet, keystore, sys};
 
 pub const COMMANDS: &[&str] = &[
     "status",
@@ -19,7 +20,7 @@ pub const COMMANDS: &[&str] = &[
     "lock",
     "address",
     "balance",
-    "history [ниже высоты] [сколько] — свои переводы и награды, от новых к старым (J-093)",
+    "history [ниже высоты] [сколько] [адрес] — свои переводы и награды, от новых к старым (J-093)",
     "fee <адрес> <сумма>",
     "send <адрес> <сумма> [комиссия]",
     "send_fast <адрес> <сумма> — перевод без ожидания майнеров: через 5 с кошелёк сам находит лёгкий блок (testnet, SPEC 3.7)",
@@ -44,9 +45,24 @@ pub const COMMANDS: &[&str] = &[
     "deal_done <номер> <сколько передать> — согласие закрыть сделку; совпали голоса — монеты ушли",
     "chat_send <номер> <текст> — сообщение второму участнику сделки (шифр, через узлы)",
     "chat_read <номер> — сообщения сделки (новые подтягиваются с узла)",
+    "multi_create <сколько подписей> <адрес,адрес,…> [имя] — счёт с несколькими подписями; ваш адрес должен быть среди участников (SPEC 2.5)",
+    "multi_list — счета, их баланс и запросы на подпись",
+    "multi_remove <адрес счёта> — убрать из списка (деньги остаются на счёте)",
+    "multi_fee <адрес счёта> <кому> <сумма>",
+    "multi_pay <адрес счёта> <кому> <сумма> — запрос на перевод, сразу с вашей подписью",
+    "multi_sign <номер запроса> — подписать; подписей хватило — перевод уходит в сеть",
+    "vault_create <подписей: 4 или 1/2> <людей не больше, 0 — без ограничения> [название] — сейф, в который можно впускать людей (SPEC 2.6)",
+    "vault_info <адрес сейфа> — что это за сейф, до заявки",
+    "vault_join <адрес сейфа> [ваше имя] — попроситься в сейф",
+    "vault_accept <адрес сейфа> <кто> — впустить (нужны подписи участников)",
+    "vault_kick <адрес сейфа> <кто> — убрать участника (нужны подписи участников)",
+    "locks — замки на монеты: свои и для вас (SPEC 2.7)",
+    "lock_create <кому> <сумма> <срок: 24h или 90m> [хеш секрета] — запереть монеты; без хеша секрет делает кошелёк",
+    "lock_claim <номер> <секрет> [now] — забрать запертое для вас; now — даже если срок вот-вот выйдет",
+    "lock_secret <номер> — секрет, которым забрали ваш замок",
 ];
 
-struct App {
+pub struct App {
     p: Params,
     file: String,
     node: Option<String>,
@@ -73,7 +89,7 @@ struct App {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    sys::now_secs()
 }
 
 /// Номер предложения из 64 шестнадцатеричных знаков.
@@ -115,18 +131,19 @@ impl App {
     fn deliver(&self, t: nxc_chain::Tx, resign: &dyn Fn(&Wallet, u64) -> nxc_chain::Tx, want: &dyn Fn(&nxc_wallet::AccountInfo) -> u64) -> Result<(&'static str, u64, u64), Reply> {
         let w = self.wallet()?;
         let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
-        let start = std::time::Instant::now();
-        let limit = std::time::Duration::from_secs(600);
-        let Some((_, nonce, fee0)) = t.signer() else { return Err(Reply::err("bad_tx", "без подписи")) };
+        let start = sys::ticks_ms();
+        let spent = || sys::ticks_ms().saturating_sub(start);
+        let limit = 600_000;
+        let Some((from, nonce, fee0)) = t.signer() else { return Err(Reply::err("bad_tx", "без подписи")) };
         let sum = if let nxc_chain::Tx::Transfer(x) = &t { x.amount } else { 0 };
         let (mut id, mut fee) = (t.id(), fee0);
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        sys::sleep(std::time::Duration::from_secs(5));
         let mut ours = false;
-        while start.elapsed() < limit {
+        while spent() < limit {
             let mut n = self.node()?;
-            let a = n.account(&w.public, sum).map_err(off)?;
+            let a = n.account(&from, sum).map_err(off)?;
             if a.confirmed > nonce {
-                return Ok((if ours { "light" } else { "block" }, start.elapsed().as_secs(), fee));
+                return Ok((if ours { "light" } else { "block" }, spent() / 1_000, fee));
             }
             let tpl = n.light_template(&self.p).map_err(off)?;
             let mine = tpl.filter(|b| b.txs.iter().any(|t| t.id() == id));
@@ -138,18 +155,18 @@ impl App {
                         (id, fee) = (t.id(), want(&a));
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                sys::sleep(std::time::Duration::from_secs(2));
                 continue;
             };
-            let Some(found) = nxc_wallet::mine_light(&self.p, b, || start.elapsed() > limit) else { break };
+            let Some(found) = nxc_wallet::mine_light(&self.p, b, || spent() > limit) else { break };
             // Метка не раньше часов узлов: подождать, если заготовка «из будущего» (пауза после прошлого блока).
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let now = sys::now_secs();
             if found.header.timestamp > now {
-                std::thread::sleep(std::time::Duration::from_secs(found.header.timestamp - now));
+                sys::sleep(std::time::Duration::from_secs(found.header.timestamp - now));
             }
             n.submit_block(&found).map_err(off)?;
             ours = true;
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            sys::sleep(std::time::Duration::from_secs(2));
         }
         Err(Reply::err("timeout", "перевод не попал в блок за 10 минут"))
     }
@@ -159,33 +176,30 @@ impl App {
     }
 
     fn save(&mut self, words: &str, password: &str) -> Result<Wallet, Reply> {
-        use std::io::Write;
         if password.chars().count() < 8 || self.second_password.as_ref().is_some_and(|p| p.chars().count() < 8) {
             return Err(Reply::err("weak_password", "пароль короче 8 символов"));
         }
         let w = Wallet::from_words(&self.p, words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("слова не подходят: {e:?}")))?;
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let mut f = o
-            .open(&self.file)
-            .map_err(|e| Reply::err("file_exists", &format!("не создать {} (уже есть?): {e}", self.file)))?;
         // Второй пароль задан командой `password2` — файл откроет любой из двух (NXCW3, J-115).
         let bytes = match self.second_password.take() {
             Some(second) => keystore::encrypt_either(words, password, &second),
             None => keystore::encrypt(words, password),
         };
-        f.write_all(&bytes).map_err(|e| Reply::err("io", &e.to_string()))?;
+        sys::create_new(std::path::Path::new(&self.file), &bytes).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Reply::err("file_exists", &format!("файл {} уже есть", self.file));
+            }
+            Reply::err("io", &format!("не создать {}: {e}", self.file))
+        })?;
         Ok(w)
     }
 
-    fn handle(&mut self, r: &Request) -> Result<Reply, Reply> {
+    pub fn handle(&mut self, r: &Request) -> Result<Reply, Reply> {
         let addr_of = |w: &Wallet| w.address.to_uppercase();
         Ok(match r.cmd.as_str() {
             "status" => Reply::ok()
                 .str("network", self.p.name)
-                .bool("file", std::path::Path::new(&self.file).exists())
+                .bool("file", sys::exists(std::path::Path::new(&self.file)))
                 .bool("unlocked", self.wallet.is_some())
                 .str("address", &self.wallet.as_ref().map(addr_of).unwrap_or_default()),
             "password2" => {
@@ -222,7 +236,7 @@ impl App {
                 reply
             }
             "unlock" | "unlock2" => {
-                let data = std::fs::read(&self.file).map_err(|e| Reply::err("no_file", &format!("нет файла кошелька {}: {e}", self.file)))?;
+                let data = sys::read(std::path::Path::new(&self.file)).map_err(|e| Reply::err("no_file", &format!("нет файла кошелька {}: {e}", self.file)))?;
                 // Два пароля (J-109): `unlock <первый>` → ответ `second_password` → `unlock2 <второй>`.
                 let words = if keystore::needs_two(&data) {
                     if r.cmd == "unlock" {
@@ -262,7 +276,8 @@ impl App {
                 let mut n = self.node()?;
                 let a = n.account(&key, 0).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
                 // Заблокировано на рынке: свои предложения и сделки — сумма и залог (J-088).
-                let locked: u64 = n.offers().unwrap_or_default().iter().filter(|(_, o)| o.owner == key && o.expires > 0).map(|(_, o)| o.amount + o.bond).sum();
+                let locked: u64 = n.offers().unwrap_or_default().iter().filter(|(_, o)| o.owner == key && o.expires > 0).map(|(_, o)| o.amount + o.bond).sum::<u64>()
+                    + n.locks(&key).map_or(0, |(_, l)| l.iter().filter(|(_, l)| l.owner == key).map(|(_, l)| l.amount).sum());
                 // «Созрело с прошлого раза»: созревающих стало меньше — разница стала доступна (J-097).
                 // Если за это время пришли новые награды, число будет чуть меньше настоящего.
                 let just = self.last_maturing.map_or(0, |prev| prev.saturating_sub(a.maturing));
@@ -270,7 +285,10 @@ impl App {
                 amount(amount(amount(amount(Reply::ok(), "balance", a.balance), "maturing", a.maturing), "locked", locked), "just_matured", just).num("unlock_height", a.unlock).num("nonce", a.nonce).num("height", a.height)
             }
             "history" => {
-                let key = self.wallet()?.public;
+                let key = match r.arg(2) {
+                    Some(a) => parse_address(a).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"))?,
+                    None => self.wallet()?.public,
+                };
                 let before = r.arg(0).and_then(|v| v.parse().ok()).unwrap_or(0);
                 let limit = r.arg(1).and_then(|v| v.parse().ok()).unwrap_or(50);
                 let mut n = self.node()?;
@@ -385,6 +403,9 @@ impl App {
             "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
             "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
             "chat_send" | "chat_read" => self.chat(r)?,
+            "multi_create" | "multi_list" | "multi_remove" | "multi_fee" | "multi_pay" | "multi_sign" => self.multi(r)?,
+            "vault_create" | "vault_info" | "vault_join" | "vault_accept" | "vault_kick" => self.vault(r)?,
+            "locks" | "lock_create" | "lock_claim" | "lock_secret" => self.lock(r)?,
             "mature_now" => self.mature_now()?,
             // Для своего узла (J-120): лаунчер/окно передают это узлу командой `node_key`, по каналу
             // между своими программами; человеку не показывается.
@@ -405,7 +426,7 @@ impl App {
         match r.cmd.as_str() {
             "wallet_add" => {
                 let address = self.wallet()?.address.to_uppercase();
-                let path = std::fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone().into());
+                let path = sys::full_path(&self.file);
                 let n = registry::add(&self.list, &r.rest(0), &address, &path).map_err(io)?;
                 return Ok(Reply::ok().num("n", n as u64 + 1));
             }
@@ -438,7 +459,7 @@ impl App {
                     esc(&e.address),
                     e.sync,
                     esc(&e.path.display().to_string()),
-                    e.path.exists(),
+                    sys::exists(&e.path),
                     e.address == current
                 )
             })
@@ -449,6 +470,9 @@ impl App {
     fn device_sync(&mut self, r: &Request) -> Result<Reply, Reply> {
         use nxc_wallet::sync::{self, Note};
         use std::time::{Duration, Instant};
+        if sys::is_web() {
+            return Err(Reply::err("not_in_browser", "синхронизация устройств есть только в программе"));
+        }
         if r.cmd == "sync_items" {
             let items: Vec<String> = self.received.iter().enumerate().map(|(i, (n, _))| format!("{{\"n\":{},\"name\":{}}}", i + 1, esc(n))).collect();
             return Ok(Reply::ok().raw("items", format!("[{}]", items.join(","))));
@@ -560,6 +584,9 @@ impl App {
         self.chats.clear(); // открыт другой кошелёк — переписка прежнего не его
         if let Some(stop) = self.presence.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if sys::is_web() {
+            return; // на странице нет фоновых потоков
         }
         let Some(node) = self.node.clone() else { return };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -793,6 +820,430 @@ impl App {
         Ok(Reply::ok().bool("peer_online", peer_key.is_some()).num("my_bytes", bytes).num("keep_secs", self.p.chat_ttl(bytes)).raw("messages", format!("[{}]", items.join(","))))
     }
 
+    /// Счета с несколькими подписями (SPEC 2.5). Узел только передаёт запросы: состав, подписи и
+    /// получателя кошелёк проверяет сам.
+    fn multi(&self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_wallet::multi;
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let old = |_| Reply::err("node_old", "узел не умеет счета с несколькими подписями — его нужно обновить");
+        let show = |k: &[u8; 32]| nxc_crypto::wallet_keys::address(k).to_uppercase();
+        let addr = |s: &str| parse_address(s).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"));
+        let file = self.list.with_file_name("multi.txt");
+        let w = self.wallet()?;
+        let me = w.public;
+        match r.cmd.as_str() {
+            "multi_create" => {
+                let need = r.need(0, "сколько подписей нужно")?.parse().unwrap_or(0);
+                let m = multi::parse_members(need, r.need(1, "адреса участников через запятую")?)
+                    .ok_or_else(|| Reply::err("bad_members", &format!("нужны от 2 до {} разных верных адресов, подписей — не больше, чем участников", nxc_chain::tx::MAX_MULTI_KEYS)))?;
+                if !m.keys.contains(&me) {
+                    return Err(Reply::err("not_member", "среди участников нет адреса этого кошелька"));
+                }
+                // Участник — всегда обычный кошелёк: адрес другого такого счёта подписать не сможет.
+                if !m.keys.iter().all(nxc_crypto::is_key) {
+                    return Err(Reply::err("bad_members", "участником может быть только обычный кошелёк"));
+                }
+                let a = m.address();
+                multi::add(&file, &r.rest(2), m).map_err(|e| Reply::err("io", &e.to_string()))?;
+                Ok(Reply::ok().str("address", &show(&a)))
+            }
+            "multi_remove" => {
+                multi::remove(&file, &addr(r.need(0, "адрес счёта")?)?).map_err(|e| Reply::err("io", &e.to_string()))?;
+                Ok(Reply::ok())
+            }
+            "multi_list" => {
+                let mut n = self.node()?;
+                let requests: Vec<_> = n.requests(&self.p, &me).map_err(old)?.into_iter().filter(|(_, t)| t.chain_id == self.p.chain_id).collect();
+                let mut vaults: Vec<(bool, multi::Vault)> = multi::load(&file, &me).into_iter().map(|v| (true, v)).collect();
+                // Другой участник уже создал счёт и просит подпись — показать, даже если здесь его не вписывали.
+                for (_, t) in &requests {
+                    if let Some(m) = t.as_multi().filter(|m| m.keys.contains(&me))
+                        && !vaults.iter().any(|(_, v)| v.multi.address() == t.from)
+                    {
+                        vaults.push((false, multi::Vault { name: String::new(), multi: nxc_chain::Multi { sigs: vec![], ..m.clone() } }));
+                    }
+                }
+                let mut items = Vec::new();
+                for (saved, v) in vaults {
+                    let account = v.multi.address();
+                    let a = n.account(&account, 0).map_err(off)?;
+                    let mut open: Vec<_> = requests.iter().filter(|(_, t)| t.from == account && t.nonce >= a.confirmed).collect();
+                    open.sort_by_key(|(seen, t)| (*seen, t.request_id()));
+                    let rows: Vec<String> = open.iter().map(|(seen, t)| self.request_row(&me, *seen, t, v.multi.need.into())).collect();
+                    let members: Vec<String> = v.multi.keys.iter().map(|k| esc(&show(k))).collect();
+                    items.push(
+                        amount(amount(Reply::ok().str("address", &show(&account)).str("name", &v.name).bool("saved", saved).num("need", u64::from(v.multi.need)), "balance", a.balance), "maturing", a.maturing)
+                            .raw("members", format!("[{}]", members.join(",")))
+                            .raw("requests", format!("[{}]", rows.join(",")))
+                            .object(),
+                    );
+                }
+                let (list, joins) = n.vaults(&me).map_err(old)?;
+                for (account, v) in list {
+                    let a = n.account(&account, 0).map_err(off)?;
+                    let need = Self::vault_need(&v);
+                    let mut open: Vec<_> = requests.iter().filter(|(_, t)| t.from == account && t.nonce >= a.confirmed).collect();
+                    open.sort_by_key(|(seen, t)| (*seen, t.request_id()));
+                    let rows: Vec<String> = open.iter().map(|(seen, t)| self.request_row(&me, *seen, t, need)).collect();
+                    let mut asks: Vec<_> = joins.iter().filter(|j| j.vault == account).collect();
+                    asks.sort_by_key(|j| (j.time, j.key));
+                    let asks: Vec<String> = asks.iter().map(|j| Reply::ok().str("key", &show(&j.key)).str("name", &j.name).num("time", j.time).object()).collect();
+                    let members: Vec<String> = v.members.iter().map(|k| esc(&show(k))).collect();
+                    items.push(
+                        amount(Self::vault_reply(&account, &v), "balance", a.balance)
+                            .bool("saved", true)
+                            .bool("waiting", !v.has(&me))
+                            .raw("members", format!("[{}]", members.join(",")))
+                            .raw("requests", format!("[{}]", rows.join(",")))
+                            .raw("joins", format!("[{}]", asks.join(",")))
+                            .object(),
+                    );
+                }
+                Ok(Reply::ok().str("me", &show(&me)).raw("items", format!("[{}]", items.join(","))))
+            }
+            "multi_fee" | "multi_pay" => {
+                let account = addr(r.need(0, "адрес счёта")?)?;
+                let to = addr(r.need(1, "адрес получателя")?)?;
+                let sum = parse_amount(r.need(2, "сумма")?).filter(|s| *s > 0).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна (пример: 1.5)"))?;
+                let mut n = self.node()?;
+                if let Some(v) = n.vaults(&account).map_err(old)?.0.into_iter().map(|(_, v)| v).next() {
+                    let act = nxc_chain::VaultAct::Pay;
+                    let (fee, balance, _) = self.vault_fee(&mut n, &account, &v, &act, sum)?;
+                    if r.cmd == "multi_fee" {
+                        return Ok(amount(amount(Reply::ok(), "fee", fee), "balance", balance));
+                    }
+                    return self.vault_act(n, account, &v, act, to, sum);
+                }
+                let known = multi::load(&file, &me).into_iter().map(|v| v.multi).find(|m| m.address() == account);
+                let m = match known {
+                    Some(m) => m,
+                    None => n.requests(&self.p, &me).map_err(old)?.into_iter().find(|(_, t)| t.from == account).and_then(|(_, t)| t.as_multi().cloned()).filter(|m| m.keys.contains(&me)).ok_or_else(|| Reply::err("bad_account", "такого счёта нет в списке"))?,
+                };
+                let a = n.account(&account, sum).map_err(off)?;
+                // Комиссию после подписей не изменить, поэтому она сразу за весь размер и с запасом
+                // на срочность: иначе подписи пришлось бы собирать заново.
+                let size = nxc_consensus::fee::min_fee_for_size(&self.p, m.full_size());
+                let fee = if a.light_fee > 0 { a.light_fee + size } else { a.fee.max(size) };
+                if r.cmd == "multi_fee" {
+                    return Ok(amount(amount(Reply::ok(), "fee", fee), "balance", a.balance));
+                }
+                if sum.saturating_add(fee) > a.balance {
+                    return Err(Reply::err("not_enough_funds", &format!("на счёте не хватает: нужно {} + комиссия {}, есть {}", format_atoms(sum), format_atoms(fee), format_atoms(a.balance))));
+                }
+                let mut t = nxc_chain::Transfer::multi(m, self.p.chain_id, a.nonce, fee, to, sum, vec![]);
+                if n.requests(&self.p, &account).map_err(old)?.iter().any(|(_, x)| x.request_id() == t.request_id()) {
+                    return Err(Reply::err("same_request", "такой же запрос уже ждёт подписей"));
+                }
+                t.add_signature(w.keypair());
+                let need = t.as_multi().map_or(0, |m| u64::from(m.need));
+                self.multi_step(n, t, need)
+            }
+            _ => {
+                let id = n_offers_match(r.need(0, "номер запроса")?).ok_or_else(|| Reply::err("bad_request", "номер запроса — 64 знака из multi_list"))?;
+                let mut n = self.node()?;
+                let mut t = n.requests(&self.p, &me).map_err(old)?.into_iter().map(|(_, t)| t).find(|t| t.request_id() == id && t.chain_id == self.p.chain_id).ok_or_else(|| Reply::err("bad_request", "такого запроса уже нет: выполнен или истёк"))?;
+                // Узел убирает выполненное раз в несколько секунд — за это время его не подписать снова.
+                if t.nonce < n.account(&t.from, 0).map_err(off)?.confirmed {
+                    return Err(Reply::err("bad_request", "этот запрос уже выполнен"));
+                }
+                let need = match t.as_multi() {
+                    Some(m) => m.keys.contains(&me).then_some(u64::from(m.need)),
+                    None => n.vaults(&t.from).map_err(old)?.0.into_iter().find(|(_, v)| v.has(&me)).map(|(_, v)| Self::vault_need(&v)),
+                };
+                let need = need.ok_or_else(|| Reply::err("not_member", "этот кошелёк не участник счёта"))?;
+                t.add_signature(w.keypair());
+                self.multi_step(n, t, need)
+            }
+        }
+    }
+
+    /// Строка запроса на подпись для окна. `act`: pay, add, remove — у двух последних `to` — человек.
+    fn request_row(&self, me: &[u8; 32], seen: u64, t: &nxc_chain::Transfer, need: u64) -> String {
+        let show = |k: &[u8; 32]| nxc_crypto::wallet_keys::address(k).to_uppercase();
+        let who = t.signers();
+        let act = match t.as_vault().map(|v| &v.act) {
+            Some(nxc_chain::VaultAct::Add(_)) => "add",
+            Some(nxc_chain::VaultAct::Remove) => "remove",
+            _ => "pay",
+        };
+        amount(amount(Reply::ok().str("id", &hex(&t.request_id())).str("act", act).str("to", &show(&t.to)), "amount", t.amount), "fee", t.fee)
+            .str("memo", &String::from_utf8_lossy(&t.memo))
+            .num("signed", who.len() as u64)
+            .bool("signed_by_me", who.contains(me))
+            .bool("ready", who.len() as u64 >= need)
+            .raw("signers", format!("[{}]", who.iter().map(|k| esc(&show(k))).collect::<Vec<_>>().join(",")))
+            .num("time", seen)
+            .num("expires", seen + self.p.multi_ttl_secs)
+            .object()
+    }
+
+    fn vault_need(v: &nxc_state::Vault) -> u64 {
+        nxc_consensus::vault::Rule { n: v.rule.0, of: v.rule.1 }.need(v.members.len() as u64)
+    }
+
+    fn vault_reply(account: &[u8; 32], v: &nxc_state::Vault) -> Reply {
+        let rule = if v.rule.1 == 0 { v.rule.0.to_string() } else { format!("{}/{}", v.rule.0, v.rule.1) };
+        Reply::ok()
+            .str("address", &nxc_crypto::wallet_keys::address(account).to_uppercase())
+            .bool("open", true)
+            .str("name", &String::from_utf8_lossy(&v.name))
+            .str("rule", &rule)
+            .num("max", u64::from(v.max))
+            .num("people", v.members.len() as u64)
+            .num("need", Self::vault_need(v))
+    }
+
+    /// Комиссия действия сейфа: за весь размер с нужными подписями и с запасом на срочность.
+    /// Возвращает (комиссия, баланс сейфа, следующий номер).
+    fn vault_fee(&self, n: &mut NodeClient, account: &[u8; 32], v: &nxc_state::Vault, act: &nxc_chain::VaultAct, sum: u64) -> Result<(u64, u64, u64), Reply> {
+        let a = n.account(account, sum).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
+        let size = nxc_consensus::fee::min_fee_for_size(&self.p, nxc_chain::VaultAuth::full_size(act, Self::vault_need(v)));
+        Ok((if a.light_fee > 0 { a.light_fee + size } else { a.fee.max(size) }, a.balance, a.nonce))
+    }
+
+    /// Новое действие сейфа с нашей подписью. Такое же (тот же человек) уже ждёт — подписать его.
+    fn vault_act(&self, mut n: NodeClient, account: [u8; 32], v: &nxc_state::Vault, act: nxc_chain::VaultAct, to: [u8; 32], sum: u64) -> Result<Reply, Reply> {
+        let w = self.wallet()?;
+        if !v.has(&w.public) {
+            return Err(Reply::err("not_member", "этот кошелёк не участник сейфа"));
+        }
+        let (fee, balance, nonce) = self.vault_fee(&mut n, &account, v, &act, sum)?;
+        let waiting = n.requests(&self.p, &account).map_err(|e| Reply::err("node_offline", &e.to_string()))?;
+        let same = waiting.into_iter().map(|(_, t)| t).find(|t| t.nonce == nonce && t.to == to && t.amount == sum && t.as_vault().is_some_and(|x| x.act == act));
+        let mut t = match same {
+            Some(t) if act == nxc_chain::VaultAct::Pay && t.signers().contains(&w.public) => return Err(Reply::err("same_request", "такой же запрос уже ждёт подписей")),
+            Some(t) => t,
+            None if sum.saturating_add(fee) > balance => {
+                return Err(Reply::err("not_enough_funds", &format!("в сейфе не хватает: нужно {} + комиссия {}, есть {}", format_atoms(sum), format_atoms(fee), format_atoms(balance))));
+            }
+            None => nxc_chain::Transfer::vault(account, act, self.p.chain_id, nonce, fee, to, sum),
+        };
+        t.add_signature(w.keypair());
+        self.multi_step(n, t, Self::vault_need(v))
+    }
+
+    /// Подписать и отправить операцию; в сети с лёгкими блоками — дождаться записи. `explain` — понятная
+    /// причина отказа. Возвращает операцию и заплаченную комиссию.
+    fn send_op(&self, n: &mut NodeClient, nonce: u64, op: nxc_chain::NodeOp, explain: impl Fn(&str) -> Option<Reply>) -> Result<(nxc_chain::NodeTx, u64), Reply> {
+        use nxc_chain::NodeOp;
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let w = self.wallet()?;
+        let a = n.account(&w.public, 0).map_err(off)?;
+        let make = |w: &Wallet, fee: u64| nxc_chain::NodeTx::signed(w.keypair(), self.p.chain_id, nonce, fee, op.clone());
+        let size = nxc_consensus::fee::min_fee_for_size(&self.p, make(w, 0).size());
+        let fee_for = |a: &nxc_wallet::AccountInfo| if a.light_fee > 0 { a.light_fee + size } else { a.fee.max(size) };
+        let fee = fee_for(&a);
+        // Сколько уйдёт с кошелька. Забирающий замок не платит: комиссия — из замка.
+        let need = match &op {
+            NodeOp::LockCreate { amount, .. } => amount.saturating_add(fee),
+            NodeOp::LockClaim { .. } => 0,
+            _ => fee,
+        };
+        if need > a.balance {
+            return Err(Reply::err("not_enough_funds", &format!("нужно {} NXC вместе с комиссией {}, на кошельке {}", format_atoms(need), format_atoms(fee), format_atoms(a.balance))));
+        }
+        let t = make(w, fee);
+        if let Err(why) = n.send(t.clone()).map_err(off)? {
+            return Err(explain(&why).unwrap_or_else(|| Reply::err("rejected", &format!("узел не принял: {why}"))));
+        }
+        let paid = if self.p.light_blocks { self.deliver(t.clone().into(), &|w, f| make(w, f).into(), &fee_for)?.2 } else { fee };
+        Ok((t, paid))
+    }
+
+    /// Замок на монеты (SPEC 2.7).
+    fn lock(&self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_chain::{NodeOp, Tx};
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let old = |e: std::io::Error| if e.kind() == std::io::ErrorKind::Unsupported { Reply::err("node_old", "узел не умеет замки — его нужно обновить") } else { off(e) };
+        let show = |k: &[u8; 32]| nxc_crypto::wallet_keys::address(k).to_uppercase();
+        let hex32 = |i: usize, what: &str| n_offers_match(r.need(i, what)?).ok_or_else(|| Reply::err("bad_hex", &format!("{what} — 64 знака 0-9, a-f")));
+        let w = self.wallet()?;
+        let me = w.public;
+        let mut n = self.node()?;
+        let nonce = n.account(&me, 0).map_err(off)?.nonce;
+        match r.cmd.as_str() {
+            "locks" => {
+                let (now, mut list) = n.locks(&me).map_err(old)?;
+                list.sort_by_key(|(_, l)| l.until);
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|(id, l)| {
+                        let mine = l.owner == me;
+                        let mut x = amount(Reply::ok().str("id", &hex(id)).str("role", if mine { "owner" } else { "to" }), "amount", l.amount)
+                            .str("peer", &show(if mine { &l.to } else { &l.owner }))
+                            .str("hash", &hex(&l.hash))
+                            .num("until", l.until)
+                            .num("secs_left", l.until.saturating_sub(now.max(now_secs())))
+                            .bool("expired", l.until <= now);
+                        // Свой секрет хранить не нужно: он выводится из ключа и номера транзакции замка.
+                        if mine && let Some(s) = (0..nonce).rev().find(|k| nxc_chain::tx::lock_id(&me, *k) == *id).map(|k| w.lock_secret(k, &l.to)).filter(|s| nxc_crypto::sha256(s) == l.hash) {
+                            x = x.str("secret", &hex(&s));
+                        }
+                        x.object()
+                    })
+                    .collect();
+                Ok(Reply::ok().num("now", now).raw("items", format!("[{}]", items.join(","))))
+            }
+            "lock_create" => {
+                let to = parse_address(r.need(0, "адрес получателя")?).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"))?;
+                let sum = parse_amount(r.need(1, "сумма")?).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна (пример: 1.5)"))?;
+                let bad = || Reply::err("bad_term", "срок — часы или минуты: 24h, 90m");
+                let term = r.need(2, "срок: 24h или 90m")?;
+                let unit = if term.ends_with('h') { 3_600 } else if term.ends_with('m') { 60 } else { return Err(bad()) };
+                let secs = term[..term.len() - 1].parse::<u64>().ok().and_then(|v| v.checked_mul(unit)).ok_or_else(bad)?;
+                if to == me || !nxc_crypto::is_key(&to) {
+                    return Err(Reply::err("bad_lock_to", "запереть можно только для другого человека: не для себя и не для сейфа"));
+                }
+                if sum < self.p.lock_min_amount {
+                    return Err(Reply::err("lock_small", &format!("запереть можно от {} NXC", format_atoms(self.p.lock_min_amount))));
+                }
+                let (now, _) = n.locks(&me).map_err(old)?;
+                let until = now.max(now_secs()) + secs;
+                // Меньше двух запасов — получатель не успеет забрать; предел сеть считает по своему времени.
+                if secs < 2 * self.p.lock_margin_secs || until > now + self.p.lock_max_secs {
+                    return Err(Reply::err("bad_term", &format!("срок — от {} минут до {} дней", 2 * self.p.lock_margin_secs / 60, self.p.lock_max_secs / 86_400)));
+                }
+                let own = w.lock_secret(nonce, &to);
+                let given = if r.arg(3).is_some() { Some(hex32(3, "хеш секрета")?) } else { None };
+                let hash = given.unwrap_or_else(|| nxc_crypto::sha256(&own));
+                let (t, fee) = self.send_op(&mut n, nonce, NodeOp::LockCreate { to, amount: sum, hash, until }, |_| None)?;
+                let x = amount(Reply::ok().str("id", &hex(&t.lock_id())).str("hash", &hex(&hash)).num("until", until).bool("confirmed", self.p.light_blocks), "fee", fee);
+                Ok(if given.is_none() { x.str("secret", &hex(&own)) } else { x })
+            }
+            "lock_claim" => {
+                let (id, secret) = (hex32(0, "номер замка")?, hex32(1, "секрет")?);
+                let (now, list) = n.locks(&id).map_err(old)?;
+                let l = list.into_iter().find(|(i, _)| *i == id).map(|(_, l)| l).ok_or_else(|| Reply::err("no_lock", "такого замка нет: монеты уже забрали или они вернулись хозяину"))?;
+                if l.to != me {
+                    return Err(Reply::err("not_yours", "этот замок не для вашего кошелька"));
+                }
+                if nxc_crypto::sha256(&secret) != l.hash {
+                    return Err(Reply::err("wrong_secret", "секрет не подходит к этому замку"));
+                }
+                if now >= l.until {
+                    return Err(Reply::err("lock_expired", "срок вышел — монеты возвращаются хозяину"));
+                }
+                // Секрет станет виден всем раньше, чем блок с монетами: у самого срока его раскрывать опасно.
+                if r.arg(2) != Some("now") && now.max(now_secs()) + self.p.lock_margin_secs > l.until {
+                    return Err(Reply::err("too_late", "до срока слишком мало: секрет станет виден, а монеты могут не успеть прийти"));
+                }
+                let (_, fee) = self.send_op(&mut n, nonce, NodeOp::LockClaim { lock: id, owner: l.owner, secret }, |why| {
+                    why.contains("LockExpired").then(|| Reply::err("lock_expired", "срок вышел — монеты возвращаются хозяину"))
+                })?;
+                Ok(amount(amount(Reply::ok().bool("confirmed", self.p.light_blocks), "amount", l.amount.saturating_sub(fee)), "fee", fee))
+            }
+            _ => {
+                let id = hex32(0, "номер замка")?;
+                let mut before = 0;
+                loop {
+                    let page = n.history(&self.p, &me, before, 200).map_err(off)?;
+                    for (_, _, t) in &page {
+                        if let Tx::Node(x) = t && let NodeOp::LockClaim { lock, secret, .. } = &x.op && *lock == id {
+                            return Ok(Reply::ok().str("secret", &hex(secret)).str("by", &show(&x.from)));
+                        }
+                    }
+                    match page.iter().map(|(h, ..)| *h).filter(|h| *h > 0).min() {
+                        Some(h) if h != before => before = h,
+                        _ => return Err(Reply::err("not_taken", "этот замок ещё никто не забирал")),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Сейф с меняющимся составом (SPEC 2.6).
+    fn vault(&self, r: &Request) -> Result<Reply, Reply> {
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let old = |_| Reply::err("node_old", "узел не умеет такие сейфы — его нужно обновить");
+        let w = self.wallet()?;
+        if r.cmd == "vault_create" {
+            let bad = || Reply::err("bad_rule", &format!("подписей — число (не больше {} и не больше, чем людей) или доля вроде 1/2; людей — до {}, 0 — без ограничения", self.p.vault_max_sigs, self.p.vault_max_members));
+            let (a, b) = r.need(0, "сколько подписей: 4 или 1/2")?.split_once('/').unwrap_or((r.need(0, "")?, "0"));
+            let rule = (a.parse::<u8>().map_err(|_| bad())?, b.parse::<u8>().map_err(|_| bad())?);
+            let max: u16 = r.need(1, "сколько людей, 0 — без ограничения")?.parse().map_err(|_| bad())?;
+            let name = r.rest(2);
+            if name.len() as u64 > self.p.vault_name_bytes {
+                return Err(Reply::err("too_long", "название длиннее 30 букв"));
+            }
+            let mut n = self.node()?;
+            let nonce = n.account(&w.public, 0).map_err(off)?.nonce;
+            let op = NodeOp::VaultCreate { rule, max, name: name.into_bytes() };
+            let (t, fee) = self.send_op(&mut n, nonce, op, |why| why.contains("BadVault").then(bad))?;
+            let account = t.vault_address();
+            return Ok(amount(Reply::ok().str("address", &nxc_crypto::wallet_keys::address(&account).to_uppercase()), "fee", fee));
+        }
+        let account = parse_address(r.need(0, "адрес сейфа")?).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"))?;
+        let mut n = self.node()?;
+        let (list, joins) = n.vaults(&account).map_err(old)?;
+        let v = list.into_iter().find(|(a, _)| *a == account).map(|(_, v)| v).ok_or_else(|| Reply::err("no_vault", "такого сейфа нет или к нему нельзя присоединиться"))?;
+        let who = |i: usize| parse_address(r.need(i, "адрес человека")?).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"));
+        match r.cmd.as_str() {
+            "vault_info" => Ok(Self::vault_reply(&account, &v).bool("member", v.has(&w.public))),
+            "vault_join" => {
+                if v.has(&w.public) {
+                    return Err(Reply::err("already_member", "вы уже участник этого сейфа"));
+                }
+                let limit = if v.max == 0 { self.p.vault_max_members } else { v.max.into() };
+                if v.members.len() as u64 >= limit {
+                    return Err(Reply::err("vault_full", "в сейфе уже максимум людей"));
+                }
+                let name = r.rest(1);
+                if name.len() as u64 > self.p.vault_name_bytes {
+                    return Err(Reply::err("too_long", "имя длиннее 30 букв"));
+                }
+                let consent = nxc_chain::tx::sign_consent(w.keypair(), self.p.chain_id, &account);
+                n.join_put(&nxc_p2p::join::Join::new(w.keypair(), account, now_secs(), consent, name)).map_err(off)?;
+                if !n.vaults(&w.public).map_err(off)?.1.iter().any(|j| j.vault == account && j.key == w.public) {
+                    return Err(Reply::err("not_stored", "узел не принял заявку: в этот сейф уже слишком много заявок"));
+                }
+                Ok(Reply::ok())
+            }
+            "vault_accept" => {
+                let key = who(1)?;
+                // Свою копию заявок узел отдаёт участнику по его ключу.
+                let joins = if joins.is_empty() { n.vaults(&w.public).map_err(off)?.1 } else { joins };
+                let j = joins.into_iter().find(|j| j.vault == account && j.key == key).ok_or_else(|| Reply::err("bad_request", "такой заявки уже нет"))?;
+                self.vault_act(n, account, &v, nxc_chain::VaultAct::Add(j.consent), key, 0)
+            }
+            _ => self.vault_act(n, account, &v, nxc_chain::VaultAct::Remove, who(1)?, 0),
+        }
+    }
+
+    /// Положить подписанный запрос на узел; подписей хватило — отправить перевод и довести до блока.
+    fn multi_step(&self, mut n: NodeClient, mut t: nxc_chain::Transfer, need: u64) -> Result<Reply, Reply> {
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        let signers = t.signers();
+        let have = signers.len() as u64;
+        let r = amount(amount(Reply::ok().str("id", &hex(&t.request_id())), "amount", t.amount), "fee", t.fee).num("signed", have).num("need", need);
+        n.request_put(&t).map_err(off)?;
+        if have < need {
+            let stored = n.requests(&self.p, &t.from).map_err(|_| Reply::err("node_old", "узел не умеет счета с несколькими подписями — его нужно обновить"))?;
+            // Чужие подписи узел мог получить раньше нас — важно, что наша дошла.
+            let ours = stored.iter().any(|(_, x)| x.request_id() == t.request_id() && {
+                let there = x.signers();
+                signers.iter().all(|k| there.contains(k)) || there.len() as u64 >= need
+            });
+            if !ours {
+                return Err(Reply::err("not_stored", &format!("узел не принял запрос: у одного участника не больше {} открытых запросов на счёт", self.p.multi_per_signer)));
+            }
+            return Ok(r.bool("sent", false));
+        }
+        t.trim(need as usize);
+        let (from, nonce) = (t.from, t.nonce);
+        if let Err(why) = n.send(t.clone()).map_err(off)?
+            // Второй раз нажали «дослать» — перевод уже в очереди, это не ошибка.
+            && n.account(&from, 0).map_err(off)?.nonce <= nonce
+        {
+            return Err(Reply::err("rejected", &format!("узел не принял перевод: {why}")));
+        }
+        if !self.p.light_blocks {
+            return Ok(r.bool("sent", true));
+        }
+        let tx: nxc_chain::Tx = t.into();
+        let (how, secs, _) = self.deliver(tx.clone(), &|_, _| tx.clone(), &|_| 0)?;
+        Ok(r.bool("sent", true).str("how", how).num("seconds", secs))
+    }
+
     fn import(&mut self, r: &Request) -> Result<Reply, Reply> {
         let i = r.need(0, "номер")?.parse::<usize>().ok().filter(|n| (1..=self.received.len()).contains(n)).ok_or_else(|| Reply::err("bad_number", "нет такого номера"))? - 1;
         let (name, data) = self.received[i].clone();
@@ -813,9 +1264,15 @@ impl App {
     }
 }
 
+impl App {
+    pub fn new(p: Params, file: String, node: Option<String>, socks: Option<String>, list: std::path::PathBuf) -> Self {
+        Self { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None }
+    }
+}
+
 pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>, list: Option<String>) {
     let list = list.map_or_else(|| std::path::Path::new(&file).with_file_name("wallets.txt"), std::path::PathBuf::from);
-    let mut app = App { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None };
+    let mut app = App::new(p, file, node, socks, list);
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
 }

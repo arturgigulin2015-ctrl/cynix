@@ -3,6 +3,8 @@
 //! - `hashes.dat` — хеши всех блоков основной цепи, 32 байта подряд: хеш высоты `h` лежит по
 //!   смещению `h × 32` — без индексов. Заголовки старых блоков обычный узел не хранит (J-052),
 //!   заголовки последних 60 суток лежат вместе с блоками;
+//! - `versions.dat` — поле `version` каждого блока, 4 байта подряд (0 — лёгкий блок): по нему считаются
+//!   голоса (SPEC 12, J-135), окна голосования старше окна хранения блоков;
 //! - `bodies/NNNNNN.dat` — блоки по 1000 высот в файле: (высота u64, сложности 2×u128,
 //!   вес цепи u128, длина u32, байты блока).
 //!   Куски старше окна хранения (`history::kept_blocks`, 60 суток) удаляются целиком;
@@ -32,6 +34,7 @@ const SNAPSHOT_EVERY: u64 = 1_000;
 pub struct Store {
     dir: PathBuf,
     headers: File,
+    versions: File,
     /// Последняя записанная высота и её хеш: по ним видно, где новая цепь разошлась с диском.
     tip: u64,
     tip_hash: Hash,
@@ -49,6 +52,28 @@ fn hash_at(f: &mut File, h: u64) -> Option<Hash> {
     f.seek(SeekFrom::Start(h * REC as u64)).ok()?;
     f.read_exact(&mut b).ok()?;
     Some(b)
+}
+
+fn open_versions(dir: &Path) -> Result<File, String> {
+    OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("versions.dat")).map_err(|e| e.to_string())
+}
+
+/// В папке цепь с другим начальным блоком (сеть начали заново, J-143): убрать её файлы в `old-…`.
+/// Иначе новые блоки легли бы поверх старых, и после перезапуска узел не поднялся бы. Ничего не стираем.
+fn set_aside_foreign(dir: &Path, hashes: &Path, genesis: &Hash, log: &impl Fn(&str)) -> Result<(), String> {
+    let Some(first) = File::open(hashes).ok().and_then(|mut f| hash_at(&mut f, 0)).filter(|h| h != genesis) else { return Ok(()) };
+    let name = format!("old-{}", first[..4].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let to = (0..).map(|k| dir.join(if k == 0 { name.clone() } else { format!("{name}-{k}") })).find(|p| !p.exists()).expect("свободное имя");
+    std::fs::create_dir(&to).map_err(|e| e.to_string())?;
+    // `hashes.dat` — последним: сбой посередине — при следующем запуске перенос продолжится.
+    for f in ["bodies", "versions.dat", "state.dat", "hashes.dat"] {
+        if dir.join(f).exists() {
+            std::fs::rename(dir.join(f), to.join(f)).map_err(|e| format!("не перенести {f}: {e}"))?;
+        }
+    }
+    std::fs::create_dir_all(dir.join("bodies")).map_err(|e| e.to_string())?;
+    log(&format!("в папке цепь другой сети — убрана в {}, начинаем заново", to.display()));
+    Ok(())
 }
 
 type Recent = (Block, [u128; 2], u128);
@@ -89,12 +114,14 @@ impl Store {
         std::fs::create_dir_all(dir.join("bodies")).map_err(|e| format!("не создать {}: {e}", dir.display()))?;
         let old = dir.join("blocks.dat");
         let hpath = dir.join("hashes.dat");
+        set_aside_foreign(&dir, &hpath, &fresh.tip(), &log)?;
         if old.exists() && !hpath.exists() {
             return Self::migrate(&dir, &old, fresh, log);
         }
         let mut headers = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&hpath).map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
         headers.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+        let mut versions = open_versions(&dir)?;
         let p = fresh.p.clone();
         let genesis = fresh.tip();
         // Хеши основной цепи; связь «родитель — потомок» проверяется, разрыв — конец цепи.
@@ -108,7 +135,7 @@ impl Store {
             ids.push(id);
         }
         if ids.is_empty() {
-            let mut s = Self { dir, headers, tip: 0, tip_hash: genesis, snap_height: 0, seg: None };
+            let mut s = Self { dir, headers, versions, tip: 0, tip_hash: genesis, snap_height: 0, seg: None };
             s.write_record(&fresh, 0)?;
             return Ok((s, fresh));
         }
@@ -135,9 +162,31 @@ impl Store {
         }
         ids.truncate(tip as usize + 1);
         let recent: Vec<_> = (from..=tip).filter_map(|h| bodies.remove(&h).filter(|r| r.0.hash() == ids[h as usize])).collect();
-        let chain = Chain::restore(p, genesis_time, &ids, recent, snap_height, state)?;
+        let mut raw = Vec::new();
+        versions.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+        let mut votes: Vec<u32> = raw.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        // Папка до J-135 или сбой: чего нет в файле, берём из самих блоков. Нет и там — считать голоса
+        // нечем, а угадывать нельзя: узел разошёлся бы с сетью.
+        votes.truncate(ids.len());
+        if votes.is_empty() {
+            votes.push(fresh.vote_at(0).expect("genesis"));
+        }
+        for (b, _, _) in &recent {
+            let (h, v) = (b.header.height as usize, nxc_chain::chain::vote_field(&b.header));
+            if h < votes.len() {
+                votes[h] = v;
+            } else if h == votes.len() {
+                votes.push(v);
+            }
+        }
+        if votes.len() < ids.len() {
+            return Err("versions.dat неполный — удалите папку цепи, узел скачает её заново".into());
+        }
+        let chain = Chain::restore(p, genesis_time, &ids, &votes, recent, snap_height, state)?;
+        versions.set_len(0).and_then(|()| versions.rewind()).map_err(|e| e.to_string())?;
+        versions.write_all(&votes.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).map_err(|e| e.to_string())?;
         headers.set_len((tip + 1) * REC as u64).map_err(|e| e.to_string())?;
-        let s = Self { dir, headers, tip, tip_hash: chain.tip(), snap_height, seg: None };
+        let s = Self { dir, headers, versions, tip, tip_hash: chain.tip(), snap_height, seg: None };
         Ok((s, chain))
     }
 
@@ -145,7 +194,7 @@ impl Store {
     fn migrate(dir: &Path, old: &Path, mut chain: Chain, log: impl Fn(&str)) -> Result<(Self, Chain), String> {
         let data = std::fs::read(old).map_err(|e| e.to_string())?;
         let headers = OpenOptions::new().create(true).truncate(true).read(true).write(true).open(dir.join("hashes.dat")).map_err(|e| e.to_string())?;
-        let mut s = Self { dir: dir.to_path_buf(), headers, tip: 0, tip_hash: chain.tip(), snap_height: 0, seg: None };
+        let mut s = Self { dir: dir.to_path_buf(), headers, versions: open_versions(dir)?, tip: 0, tip_hash: chain.tip(), snap_height: 0, seg: None };
         s.write_record(&chain, 0)?;
         let mut pos = 0;
         while let Some(len) = data.get(pos..pos + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) {
@@ -167,6 +216,8 @@ impl Store {
         let (b, d, w) = c.record(h).ok_or_else(|| format!("нет блока {h} в памяти"))?;
         self.headers.seek(SeekFrom::Start(h * REC as u64)).map_err(|e| e.to_string())?;
         self.headers.write_all(&b.hash()).map_err(|e| format!("не записать хеш: {e}"))?;
+        self.versions.seek(SeekFrom::Start(h * 4)).map_err(|e| e.to_string())?;
+        self.versions.write_all(&c.vote_at(h).expect("блок в цепи").to_le_bytes()).map_err(|e| format!("не записать голос: {e}"))?;
         if h > 0 {
             let bytes = b.encode();
             let rec = [&h.to_le_bytes()[..], &d[0].to_le_bytes(), &d[1].to_le_bytes(), &w.to_le_bytes(), &(bytes.len() as u32).to_le_bytes(), &bytes].concat();
@@ -198,6 +249,7 @@ impl Store {
         }
         if tip < self.tip {
             self.headers.set_len((tip + 1) * REC as u64).map_err(|e| e.to_string())?;
+            self.versions.set_len((tip + 1) * 4).map_err(|e| e.to_string())?;
         }
         (self.tip, self.tip_hash) = (tip, c.tip());
         if tip > self.snap_height + SNAPSHOT_EVERY + c.p.max_reorg_depth {
@@ -214,6 +266,7 @@ impl Store {
         f.write_all(&[&h.to_le_bytes()[..], &bytes].concat()).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         self.headers.sync_all().map_err(|e| e.to_string())?;
+        self.versions.sync_all().map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, self.dir.join("state.dat")).map_err(|e| e.to_string())?;
         self.snap_height = h;
         // Нужны тела после снимка и всё окно хранения.
@@ -233,6 +286,36 @@ impl Store {
     pub fn bytes(&self) -> u64 {
         let size = |p: PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
         let bodies: u64 = std::fs::read_dir(self.dir.join("bodies")).map_or(0, |l| l.flatten().map(|e| e.metadata().map_or(0, |m| m.len())).sum());
-        size(self.dir.join("hashes.dat")) + size(self.dir.join("state.dat")) + bodies
+        size(self.dir.join("hashes.dat")) + size(self.dir.join("versions.dat")) + size(self.dir.join("state.dat")) + bodies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxc_consensus::algo::Algo;
+    use nxc_consensus::params::REGTEST;
+
+    /// Сеть начали заново: старая цепь отложена, новая переживает перезапуск (J-143).
+    #[test]
+    fn chain_with_other_genesis_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("nxc-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_str().unwrap();
+        let grow = |time: u64, n: u64| {
+            let (mut s, mut c) = Store::open(d, Chain::new(REGTEST.clone(), time), time, |_| {}).unwrap();
+            for _ in 0..n {
+                let h = c.height() + 1;
+                let b = c.template([1; 32], c.tip_header().timestamp + 120, Algo::assigned(h));
+                c.submit(b, u64::MAX / 4).unwrap();
+                s.save(&c).unwrap();
+            }
+            c.height()
+        };
+        assert_eq!(grow(1_000, 5), 5);
+        assert_eq!(grow(9_000, 2), 2, "новый начальный блок — цепь с нуля");
+        assert_eq!(grow(9_000, 1), 3, "после перезапуска — та же новая цепь");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("old-")).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

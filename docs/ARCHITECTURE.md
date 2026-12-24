@@ -17,6 +17,10 @@
 | `nxc-launcher` | Лаунчер в терминале: запускает узел, кошелёк, майнер (`--app`), меню — J-051 | `nxc-consensus`, внешняя `rpassword` |
 | `cynix-app` | **Окно** (Tauri 2 + TypeScript): запускает программы через `nxc_launcher::Core`, передаёт команды `--app`, показывает ответы; само ничего не считает — J-092 | `nxc-launcher`, внешняя `tauri` |
 | `nxc-node` | Узел: TCP, синхронизация, хранение на диске, майнинг в тестовых сетях | все ядра |
+| `nxc-bridge` | Тестовый мост в Ethereum: подписи хранителя, возврат NXC за сожжённые копии ([BRIDGE](BRIDGE.md)) — J-131 | `nxc-wallet`, `nxc-chain`, внешние `k256`, `sha3`, `ureq` |
+| `nxc-web-wallet` | Кошелёк для страницы в браузере: `nxc-wallet` в WebAssembly ([WEB](WEB.md)) — J-140 | `nxc-wallet`, внешняя `wasm-bindgen` |
+| `nxc-web-miner` | Майнер для страницы в браузере: KawPoW из `nxc-pow` в WebAssembly, ключей нет — J-142 | `nxc-pow`, `nxc-chain`, `nxc-consensus`, `nxc-crypto`, `nxc-p2p`, внешняя `wasm-bindgen` |
+| `nxc-web` | Шлюз сайта: HTTP браузера → TCP узла, ключей не видит; данные для сайта с блоками — J-140, J-141 | `nxc-consensus`, `nxc-p2p`, `nxc-chain`, `nxc-crypto`, `nxc-wallet` |
 | `nxc-sim` | Прогоны правил на модели, сравнение с цифрами SPEC | `nxc-consensus`, `nxc-chain`, `nxc-state`, `nxc-crypto` |
 
 ## Владельцы правил
@@ -36,6 +40,9 @@
 | Сколько истории хранит полный узел, окно проверки хранения | `history.rs` | 4.3, 6 |
 | Target по сложности | `chainwork.rs` (`target_from_difficulty`) | 2.1, 3.1 |
 | Хеш и подпись | `nxc-crypto` | 1 |
+| Адрес счёта с несколькими подписями; его перевод и подписи | `nxc-crypto` (`multi_address`); `nxc-chain/src/tx.rs` (`Multi`) | 2.5 |
+| Сколько подписей нужно сейфу | `vault.rs` | 2.6 |
+| Замок на монеты: запереть, забрать, вернуть | `nxc-chain/src/chain.rs`, запись — `nxc-state` (`Lock`) | 2.7 |
 | Дерево состояния, `state_root`, отмена блока | `nxc-state` | 2.3 |
 | Формат транзакций и блоков, `tx_root`, мемпул, проверка блока, реорганизации | `nxc-chain` | 2, 4.4 |
 

@@ -10,3 +10,5 @@
 /results/
 # готовые сборки (scripts/release.sh)
 /dist/
+# библиотеки контракта моста (npm)
+node_modules/
