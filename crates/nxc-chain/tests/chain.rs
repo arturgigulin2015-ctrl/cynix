@@ -932,6 +932,16 @@ fn fund_pays_only_owner_and_tops_up_node_pool() {
     assert_eq!(c.state.globals.node_pool, 0, "пул выплачен единственному узлу");
 }
 
+/// Фонд основной сети — адреса, присланные пользователем и сверенные с файлами кошельков (J-146).
+#[test]
+fn mainnet_fund_addresses_are_users() {
+    use nxc_crypto::wallet_keys::parse_address;
+    let m = &nxc_consensus::params::MAINNET;
+    assert_eq!(parse_address("M1QDNCPSRCAKS77CMEKLFX4KZXL27T4MHQGC52D27Y32R5GRY48MTQDHZYPA"), Some(m.fund_address));
+    assert_eq!(parse_address("M17J52YKMDVTZ2XNQVCY8N90GVT2ZRGX4NYDSQQWKV4WES8MGPF25QTRDV0W"), Some(m.fund_owner));
+    assert_eq!((m.fund_at(1), m.fund_switch_height), (m.fund_address, 0));
+}
+
 #[test]
 fn fund_address_switches_at_height_and_testnet_address_is_users() {
     use nxc_crypto::wallet_keys::parse_address;

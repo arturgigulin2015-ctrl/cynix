@@ -32,6 +32,20 @@ pub struct Wallet {
     pub address: String,
 }
 
+/// Пароль с клавиатуры. С флагом `--show-passwords` (J-112) он виден при вводе — чтобы проверить,
+/// что набрали; без флага ввод скрыт.
+pub fn prompt_secret(prompt: &str) -> std::io::Result<String> {
+    if std::env::args().any(|a| a == "--show-passwords") {
+        use std::io::Write;
+        print!("{prompt}");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\n', '\r']).to_string());
+    }
+    rpassword::prompt_password(prompt)
+}
+
 /// Слова из файла кошелька: зашифрованный — пароль из `NXC_WALLET_PASSWORD` или с клавиатуры;
 /// старый открытый файл читается как есть (только тестовые сети — проверяет вызывающий).
 /// Возвращает (слова, был ли файл зашифрован).
@@ -42,7 +56,7 @@ pub fn read_words(path: &str) -> Result<(String, bool), String> {
     }
     let ask = |env: &str, q: String| match std::env::var(env) {
         Ok(p) => Ok(p),
-        Err(_) => rpassword::prompt_password(q).map_err(|e| format!("не прочитать пароль: {e}")),
+        Err(_) => prompt_secret(&q).map_err(|e| format!("не прочитать пароль: {e}")),
     };
     let password = ask("NXC_WALLET_PASSWORD", format!("Пароль кошелька {path}: "))?;
     let words = if keystore::needs_two(&data) {

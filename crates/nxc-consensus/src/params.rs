@@ -67,10 +67,10 @@ pub struct Params {
     /// Мемпул не берёт транзакцию с nonce дальше текущего больше чем на столько: такие
     /// нельзя включить в блок, а место они занимают бесплатно (решение агента, J-026).
     pub mempool_max_nonce_gap: u64,
-    /// `FUND_ADDRESS` (SPEC 4.1). Заглушка до genesis: настоящий адрес вписывается при запуске сети.
+    /// `FUND_ADDRESS` (SPEC 4.1).
     pub fund_address: [u8; 32],
     /// `OWNER_ADDRESS` (J-110): с адреса фонда сеть принимает перевод только сюда — даже с
-    /// украденными словами фонда вывести на чужой адрес нельзя. Заглушка до решения пользователя.
+    /// украденными словами фонда вывести на чужой адрес нельзя.
     pub fund_owner: [u8; 32],
     /// Смена адреса фонда в работающей сети (J-113): блоки ниже `fund_switch_height` платят на
     /// `fund_address_old` — так старые блоки проверяются как раньше. В новой сети высота 0.
@@ -362,13 +362,22 @@ pub const MAINNET: Params = Params {
     fee_fund_high_percent: 50,
     fee_miner_percent: 10,
     max_block_bytes: 1_000_000,
-    coinbase_maturity: 100,
+    // 10, а не 100 — решение пользователя (J-148): первая награда доступна примерно через 20 минут.
+    coinbase_maturity: 10,
     max_memo_bytes: 256,
     // В SPEC значения нет — решение агента (J-026): как в Bitcoin, ~300 полных блоков.
     mempool_max_bytes: 300_000_000,
     mempool_max_nonce_gap: 64,
-    fund_address: NO_FUND,
-    fund_owner: NO_FUND_OWNER,
+    // Кошелёк фонда пользователя: 24 слова, два пароля (J-146).
+    fund_address: [
+        0x03, 0x67, 0x80, 0xc0, 0x78, 0xed, 0xa1, 0xef, 0x63, 0x79, 0xb7, 0xd2, 0x6a, 0xd8, 0x46, 0xfa, 0xbc, 0xba, 0xee, 0xe0, 0x46, 0x28, 0xa6, 0xab, 0xc4, 0x8a, 0x87, 0x44,
+        0x0c, 0x95, 0x3e, 0xd6,
+    ],
+    // Личный кошелёк пользователя: только сюда фонд может отправлять деньги.
+    fund_owner: [
+        0xf4, 0xa8, 0xa2, 0x5b, 0x6d, 0x62, 0xc4, 0xa3, 0x4c, 0x0c, 0xc1, 0x0f, 0x32, 0xbd, 0x0c, 0x5a, 0x84, 0x34, 0x1a, 0xb3, 0x23, 0x60, 0x00, 0x3a, 0xcc, 0xab, 0xb3, 0x03,
+        0xed, 0x01, 0x4a, 0xa8,
+    ],
     fund_switch_height: 0,
     fund_address_old: NO_FUND,
     fund_node_share_bps: 100,
@@ -420,8 +429,9 @@ pub const MAINNET: Params = Params {
     lwma_parent_weight_percent: 50,
     min_difficulty: 1,
     max_difficulty: 1 << 96,
-    // Заглушка до genesis: ≈ 10 кH/s RandomX и ≈ 100 MH/s KawPoW на 120 с.
-    initial_difficulty: [1_200_000, 12_000_000_000],
+    // Старт посилен одному компьютеру без видеокарты, дальше LWMA. Занизить безопаснее, чем завысить (J-019, J-147).
+    initial_difficulty: [8_000, 20_000],
+    // Дата вписывается незадолго до запуска: известный заранее начальный блок позволил бы тайно копить блоки.
     genesis_time: LAUNCH_NOT_SET,
     genesis_funds: &[],
     fixed_difficulty: false,
@@ -468,7 +478,8 @@ pub const MAINNET: Params = Params {
     devsync_item_bytes: 512,
     devsync_box_items: 4,
     devsync_boxes: 4096,
-    seed_peers: &[],
+    // Узел пользователя на сервере (служба `cynix-main`).
+    seed_peers: &["92.5.151.79:9343"],
     vote_window: 5040,
     vote_threshold: 4536,
     vote_lock_in_windows: 4,
@@ -534,7 +545,7 @@ pub const TRIAL: Params = Params {
 };
 
 /// Тестовая сеть — репетиция настоящей (J-143): правила те же, начата заново 24.12.2026 с датой старта.
-/// Отличия: своё имя и номер, малая стартовая сложность, короткие окна голосования, адреса фонда.
+/// Отличия: своё имя и номер, короткие окна голосования, адреса фонда.
 pub const TESTNET: Params = Params {
     name: "testnet",
     // 2 — прежняя тестовая сеть (до J-143): её узлы и переводы сюда не подходят.
@@ -543,11 +554,8 @@ pub const TESTNET: Params = Params {
     vote_threshold: 540,
     vote_lock_in_windows: 1,
     deployments: TEST_VOTE,
-    // Старт для одного процессора: RandomX лёгкий режим ~70 хеш/с (J-041), KawPoW ~160 хеш/с (J-042);
-    // дальше сложность подстраивается, как в настоящей сети.
-    initial_difficulty: [8_000, 20_000],
-    // 24.12.2026 21:05 UTC (23:05 у пользователя). Не ровно 21:00: сборка 0.5.0 с другими правилами останется в стороне.
-    genesis_time: 1_798_146_300,
+    // 25.12.2026 11:40 UTC (13:40 у пользователя): начата заново с созреванием 10 блоков (J-148).
+    genesis_time: 1_798_198_800,
     // Узел пользователя на сервере, всегда включён (J-054, J-055).
     seed_peers: &["92.5.151.79:9333"],
     // SLIP-44: 1 — общий coin_type тестовых сетей.
@@ -570,6 +578,13 @@ pub const REGTEST_POW_DIFFICULTY: u128 = 16;
 
 pub const REGTEST: Params = Params {
     name: "regtest",
+    // Настоящий фонд — только в mainnet (J-146); здесь адрес без ключа.
+    fund_address: NO_FUND,
+    fund_owner: NO_FUND_OWNER,
+    // Записанные эталоны (`golden_state_root`) сняты с этим числом.
+    coinbase_maturity: 100,
+    seed_peers: &[],
+    initial_difficulty: [1_200_000, 12_000_000_000],
     // Проверки на одном компьютере сами выбирают, когда есть блок; мини-блоки проверяются отдельно.
     light_blocks: false,
     chain_id: 3,
@@ -632,6 +647,7 @@ mod tests {
         let (t, m) = (&TESTNET, &MAINNET);
         assert!(!t.fixed_difficulty && t.genesis_funds.is_empty());
         assert_eq!((t.coinbase_maturity, t.lock_margin_secs, t.bridge_confirmations), (m.coinbase_maturity, m.lock_margin_secs, m.bridge_confirmations));
+        assert_eq!(m.coinbase_maturity, 10, "решение пользователя, J-148");
         assert!(m.light_blocks && t.light_blocks);
         assert_eq!((t.light_difficulty, t.light_gap_secs, t.light_surcharge), (m.light_difficulty, m.light_gap_secs, m.light_surcharge));
         assert_ne!(t.chain_id, TRIAL.chain_id, "прежние переводы здесь не действуют");

@@ -37,18 +37,8 @@ fn new_password() -> String {
     new_password_as("NXC_WALLET_PASSWORD", "Придумайте пароль (не короче 8 символов): ")
 }
 
-/// `--show-passwords` (J-112): пароль виден при вводе — чтобы проверить, что набрали.
-/// Без флага ввод скрыт, как обычно.
 fn read_secret(prompt: &str) -> String {
-    if std::env::args().any(|a| a == "--show-passwords") {
-        use std::io::Write;
-        print!("{prompt}");
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).unwrap_or_else(|e| fail(&e.to_string()));
-        return line.trim_end_matches(['\n', '\r']).to_string();
-    }
-    rpassword::prompt_password(prompt).unwrap_or_else(|e| fail(&e.to_string()))
+    nxc_wallet::prompt_secret(prompt).unwrap_or_else(|e| fail(&e.to_string()))
 }
 
 fn new_password_as(env: &str, prompt: &str) -> String {
@@ -91,7 +81,7 @@ fn main() {
         Some("regtest") => REGTEST.clone(),
         _ => TESTNET.clone(),
     };
-    let file = need("--file");
+    let file = if args.first().is_some_and(|a| a == "check") { String::new() } else { need("--file") };
     if args.iter().any(|a| a == "--app") {
         app_mode::run(p, file, get("--node"), get("--socks"), get("--list"));
         return;
@@ -151,6 +141,16 @@ fn main() {
             let tmp = format!("{file}.tmp");
             std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &file)).unwrap_or_else(|e| fail(&e.to_string()));
             println!("Пароли сменены. Старый файл сохранён: {old} — удалите его, когда проверите вход новыми паролями.");
+        }
+        // Проверить слова на бумаге: какой адрес они дают. Файл не читается, ничего не сохраняется.
+        Some("check") => {
+            let words = read_secret("Введите слова с бумаги через пробел: ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let w = Wallet::from_words(&p, &words, "", 0, 0).unwrap_or_else(|e| fail(&format!("слова не подходят, в записи ошибка: {e:?}")));
+            let got = w.address.to_uppercase();
+            println!("\nАдрес по этим словам: {got}");
+            if let Some(a) = get("--address") {
+                println!("{}", if a.to_uppercase() == got { "СОВПАЛО: на бумаге верные слова." } else { "НЕ СОВПАЛО: это слова от другого кошелька!" });
+            }
         }
         Some("address") => println!("{}", load().address.to_uppercase()),
         Some("balance") => {
