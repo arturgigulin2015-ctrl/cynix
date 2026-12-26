@@ -276,6 +276,9 @@ pub struct Params {
     /// Время начального блока. Блок обязан быть позже него и не впереди часов узла, поэтому до
     /// этого времени в сети не может появиться ни одного блока: это и есть дата запуска.
     pub genesis_time: u64,
+    /// Случайное число в начальном блоке (`pow_extra`). В mainnet публикуется только в день запуска:
+    /// без него начальный блок не вычислить и нельзя тайно накопить блоки заранее, даже зная дату (J-150).
+    pub genesis_secret: [u8; 32],
     pub genesis_funds: &'static [([u8; 32], u64)],
     /// Адреса узлов для первого подключения («host:port»), если пиры не заданы вручную.
     /// Временно — пока нет автоматического поиска узлов (J-055).
@@ -433,6 +436,7 @@ pub const MAINNET: Params = Params {
     initial_difficulty: [8_000, 20_000],
     // Дата вписывается незадолго до запуска: известный заранее начальный блок позволил бы тайно копить блоки.
     genesis_time: LAUNCH_NOT_SET,
+    genesis_secret: [0; 32], // вписывается вместе с датой в день запуска
     genesis_funds: &[],
     fixed_difficulty: false,
     // Мини-блок перевода: перевод проходит и без майнеров (решение пользователя, J-144).
@@ -495,6 +499,7 @@ pub const TESTNET_FAUCET: [u8; 32] = [
 /// Не сеть, а набор правил для тестов: прежняя тестовая сеть с лёгкими блоками (проект SPEC 3.7),
 /// постоянной сложностью и монетами в genesis. Узлы её не запускают.
 pub const TRIAL: Params = Params {
+    genesis_secret: [0; 32],
     name: "trial",
     chain_id: 2,
     lock_margin_secs: 120,
@@ -547,6 +552,7 @@ pub const TRIAL: Params = Params {
 /// Тестовая сеть — репетиция настоящей (J-143): правила те же, начата заново 24.12.2026 с датой старта.
 /// Отличия: своё имя и номер, короткие окна голосования, адреса фонда.
 pub const TESTNET: Params = Params {
+    genesis_secret: [0; 32],
     name: "testnet",
     // 2 — прежняя тестовая сеть (до J-143): её узлы и переводы сюда не подходят.
     chain_id: 4,
@@ -577,6 +583,7 @@ pub const TESTNET: Params = Params {
 pub const REGTEST_POW_DIFFICULTY: u128 = 16;
 
 pub const REGTEST: Params = Params {
+    genesis_secret: [0; 32],
     name: "regtest",
     // Настоящий фонд — только в mainnet (J-146); здесь адрес без ключа.
     fund_address: NO_FUND,
@@ -632,6 +639,7 @@ mod tests {
     fn mainnet_date_needs_fund_and_seeds() {
         let p = &MAINNET;
         if p.launch_time().is_some() {
+            assert_ne!(p.genesis_secret, [0; 32], "дата назначена, а секрет начального блока не вписан");
             assert!(p.fund_address != NO_FUND && p.fund_owner != NO_FUND_OWNER, "адрес фонда — заглушка");
             assert!(p.fund_address != TESTNET.fund_address && p.fund_owner != TESTNET.fund_owner, "адрес фонда — от тестовой сети");
             assert!(!p.seed_peers.is_empty(), "нет узлов для первого подключения");

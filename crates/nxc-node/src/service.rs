@@ -6,7 +6,7 @@
 //!   `control.token` в папке данных (создаётся при запуске, читать может только владелец):
 //!   чужая программа на компьютере не сможет управлять узлом.
 //! - **Уведомления рабочего стола:** узел следит за адресами (`watch`) и пишет
-//!   «Пришло N NXC», «Созрело N NXC». Включаются и выключаются (`notify on|off`); выбор и адреса
+//!   «Пришло N NXC», «Созрело N NXC» на языке окна (`lang <код>`, J-149). Включаются и выключаются (`notify on|off`); выбор и адреса
 //!   хранятся в папке данных.
 
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ use crate::{Node, log, unix_ms};
 pub struct Watch {
     addrs: Vec<[u8; 32]>,
     notify: bool,
+    lang: String,
     maturing: HashMap<[u8; 32], u64>,
     seen_height: u64,
     dir: Option<PathBuf>,
@@ -38,7 +39,8 @@ impl Watch {
         let read = |f: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(f)).ok()).unwrap_or_default();
         let addrs = read("watch.txt").lines().filter_map(parse_address).collect();
         let notify = read("notify").trim() == "on";
-        Self { addrs, notify, maturing: HashMap::new(), seen_height: 0, dir }
+        let lang = read("lang").trim().to_owned();
+        Self { addrs, notify, lang, maturing: HashMap::new(), seen_height: 0, dir }
     }
 
     /// Файл настройки в папке узла.
@@ -91,6 +93,20 @@ fn notify(text: &str) {
     };
 }
 
+/// Тексты уведомлений: пришло, созрело, голосование, пора обновить. Незнакомый язык — английский.
+fn words(lang: &str) -> [&'static str; 4] {
+    match lang {
+        "ru" => ["Пришло {0} NXC от {1}…", "Созрело {0} NXC — награды можно тратить", "Сеть голосует за обновление, которого нет в вашей версии Cynix", "Обновите Cynix: через {0} блоков эта версия перестанет работать с сетью"],
+        "uk" => ["Надійшло {0} NXC від {1}…", "Дозріло {0} NXC — винагороди можна витрачати", "Мережа голосує за оновлення, якого немає у вашій версії Cynix", "Оновіть Cynix: через {0} блоків ця версія перестане працювати з мережею"],
+        "es" => ["Recibiste {0} NXC de {1}…", "Maduraron {0} NXC: ya puedes gastar las recompensas", "La red vota una actualización que tu versión de Cynix no tiene", "Actualiza Cynix: dentro de {0} bloques esta versión dejará de funcionar con la red"],
+        "fr" => ["{0} NXC reçus de {1}…", "{0} NXC arrivés à maturité : récompenses disponibles", "Le réseau vote une mise à jour absente de votre version de Cynix", "Mettez Cynix à jour : dans {0} blocs, cette version ne fonctionnera plus avec le réseau"],
+        "de" => ["{0} NXC von {1}… erhalten", "{0} NXC gereift – Belohnungen sind verfügbar", "Das Netzwerk stimmt über ein Update ab, das deine Cynix-Version nicht enthält", "Aktualisiere Cynix: In {0} Blöcken funktioniert diese Version nicht mehr mit dem Netzwerk"],
+        "pt-BR" => ["Você recebeu {0} NXC de {1}…", "{0} NXC amadureceram: as recompensas já podem ser gastas", "A rede está votando uma atualização que sua versão do Cynix não tem", "Atualize o Cynix: em {0} blocos esta versão deixará de funcionar com a rede"],
+        "pl" => ["Otrzymano {0} NXC od {1}…", "Dojrzało {0} NXC – nagrody można wydawać", "Sieć głosuje nad aktualizacją, której nie ma w Twojej wersji Cynix", "Zaktualizuj Cynix: za {0} bloków ta wersja przestanie działać z siecią"],
+        _ => ["Received {0} NXC from {1}…", "{0} NXC matured — rewards can be spent", "The network is voting on an update that your Cynix version does not have", "Update Cynix: in {0} blocks this version will stop working with the network"],
+    }
+}
+
 /// Раз в 3 с: новые блоки — переводы на наши адреса; созревшие награды.
 pub fn start_watch(node: Arc<Node>) {
     let mut warned = None;
@@ -112,7 +128,7 @@ pub fn start_watch(node: Arc<Node>) {
                         && x.amount > 0
                         && w.addrs.contains(&x.to)
                     {
-                        msgs.push(format!("Пришло {} NXC от {}…", format_atoms(x.amount), &address(&x.from).to_uppercase()[..8]));
+                        msgs.push(words(&w.lang)[0].replace("{0}", &format_atoms(x.amount)).replace("{1}", &address(&x.from).to_uppercase()[..8]));
                     }
                 }
             }
@@ -121,8 +137,8 @@ pub fn start_watch(node: Arc<Node>) {
             if warning != warned {
                 warned = warning;
                 let text = match warning {
-                    Some(UpdateWarning::Voting) => Some("Сеть голосует за обновление, которого нет в вашей версии Cynix".to_owned()),
-                    Some(UpdateWarning::LockedIn { active_at }) => Some(format!("Обновите Cynix: через {} блоков эта версия перестанет работать с сетью", active_at.saturating_sub(tip))),
+                    Some(UpdateWarning::Voting) => Some(words(&w.lang)[2].to_owned()),
+                    Some(UpdateWarning::LockedIn { active_at }) => Some(words(&w.lang)[3].replace("{0}", &active_at.saturating_sub(tip).to_string())),
                     None => None,
                 };
                 if let Some(t) = text {
@@ -138,7 +154,7 @@ pub fn start_watch(node: Arc<Node>) {
                 if let Some(b) = before
                     && now < b
                 {
-                    msgs.push(format!("Созрело {} NXC — награды можно тратить", format_atoms(b - now)));
+                    msgs.push(words(&w.lang)[1].replace("{0}", &format_atoms(b - now)));
                 }
             }
             if !w.notify {
@@ -151,7 +167,7 @@ pub fn start_watch(node: Arc<Node>) {
     });
 }
 
-/// Команды слежки: `watch <адрес>`, `unwatch <адрес>`, `notify on|off|status`.
+/// Команды слежки: `lang <код языка>`, `watch <адрес>`, `unwatch <адрес>`, `notify on|off|status`.
 pub fn reply(node: &Node, r: &Request) -> Option<Reply> {
     let mut w = node.watch.lock().expect("слежка");
     match r.cmd.as_str() {
@@ -162,6 +178,12 @@ pub fn reply(node: &Node, r: &Request) -> Option<Reply> {
                 w.addrs.push(a);
             }
             w.save();
+        }
+        "lang" => {
+            r.arg(0)?.clone_into(&mut w.lang);
+            if let Some(f) = w.file("lang") {
+                let _ = std::fs::write(f, format!("{}\n", w.lang));
+            }
         }
         "notify" => {
             match r.arg(0) {

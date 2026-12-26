@@ -299,7 +299,7 @@ impl Chain {
             state_root: state.root(),
             algo: 0,
             nonce: 0,
-            pow_extra: [0; 32],
+            pow_extra: p.genesis_secret,
         };
         let genesis = Block { header, txs: vec![] };
         let id = genesis.hash();

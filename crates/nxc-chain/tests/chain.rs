@@ -1332,3 +1332,12 @@ fn lock_reorg_and_expiry_cap() {
     assert!(matches!(feed(&mut c, &branch).pop().unwrap(), Ok(Accepted::Reorg { .. })));
     assert_eq!((c.tip(), c.state.root()), (other.tip(), other.state.root()));
 }
+
+/// Без секрета начальный блок mainnet не вычислить, даже зная дату (J-150).
+#[test]
+fn genesis_secret_changes_genesis_hash() {
+    use nxc_consensus::params::MAINNET;
+    let at = |secret| Chain::new(nxc_consensus::Params { genesis_secret: secret, ..MAINNET }, 1_800_000_000).tip();
+    assert_ne!(at([0; 32]), at([1; 32]));
+    assert_eq!(at([1; 32]), at([1; 32]));
+}

@@ -220,7 +220,8 @@ body.grabbing,body.grabbing *{cursor:grabbing!important}
 .sw.go{background:var(--ac)}.sw.go::after{transform:translateX(20px)}
 
 /* сеть: переключатель на экране входа и метка основной сети */
-.locknet{display:flex;justify-content:center;border-top:1px solid var(--line);margin-top:14px;padding-top:10px;font-size:12px}
+.lang{width:auto;padding:6px 8px;font-size:13px}.locknet .lang{font-size:12px}
+.locknet{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);margin-top:14px;padding-top:10px;font-size:12px}
 .net.main{background:var(--ok)}
 
 /* ---- J-133: сейф ---- */

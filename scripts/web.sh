@@ -18,6 +18,8 @@ wasm-bindgen --target no-modules --no-typescript --out-name wallet --out-dir "$W
 wasm-bindgen --target no-modules --no-typescript --out-name miner --out-dir "$M" target/wasm32-unknown-unknown/release/nxc_web_miner.wasm
 cp -r "$UI"/{app.js,style.css,locales,vendor} "$W/"
 cp web/wallet/* "$W/"; cp web/blocks/* "$B/"; cp web/mine/* web/blocks/style.css "$M/"
+for d in "$B" "$M"; do cp web/lang.js "$d/"; mkdir -p "$d/locales"; cp web/locales/*.json "$UI/locales/languages.json" "$d/locales/"; done
+rm "$W/locales/README.md"
 echo "window.CYNIX_WEB = { net: '$NET', gateway: '$GATE', blocks: '$BLOCKS', mine: '$MINE' };" > "$W/config.js"
 echo "window.CYNIX_BLOCKS = { gateway: '$GATE', wallet: '$WALLET' };" > "$B/config.js"
 echo "window.CYNIX_MINE = { net: '$NET', blocks: '$BLOCKS', wallet: '$WALLET' };" > "$M/config.js"

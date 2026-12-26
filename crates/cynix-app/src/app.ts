@@ -33,7 +33,9 @@ function shake(el: HTMLElement | null) { if (!el) return; el.classList.remove('s
 // ---------- переводы (J-095, ui/locales/README.md) ----------
 /** Словарь выбранного языка: ключ → текст. Загружается один раз при запуске или смене языка. */
 let dict = new Map<string, string>();
-let langs: J[] = [], curLang = 'ru';
+let langs: J[] = [], curLang = 'en-US';
+/** Номер сборки сайта (`?v=…`): со старым словарём новые надписи показывались бы ключами. */
+const BUILD = new URL(import.meta.url).search;
 const lang = () => curLang;
 /** Текст по ключу; `{0}`, `{1}`… — подстановки. Нет ключа — показываем сам ключ (сразу видно, что забыли). */
 function t(key: string, ...args: unknown[]): string {
@@ -42,18 +44,27 @@ function t(key: string, ...args: unknown[]): string {
   return args.length ? s.replace(/\{(\d)\}/g, (_, i) => String(args[Number(i)] ?? '')) : s;
 }
 async function loadLang(code: string) {
-  const reg = await fetch('locales/languages.json').then(r => r.json()).catch(() => ({ default_locale: 'ru', languages: [] }));
+  const reg = await fetch('locales/languages.json' + BUILD).then(r => r.json()).catch(() => ({ default_locale: 'en-US', languages: [] }));
   langs = reg.languages || [];
-  if (!langs.some(l => l.code === code)) code = reg.default_locale || 'ru';
-  const data: Record<string, string> = await fetch(`locales/${code}.json`).then(r => r.json()).catch(() => ({}));
+  if (!langs.some(l => l.code === code)) code = reg.default_locale || 'en-US';
+  const data: Record<string, string> = await fetch(`locales/${code}.json${BUILD}`).then(r => r.json()).catch(() => ({}));
   dict = new Map(Object.entries(data)); curLang = code;
   document.documentElement.lang = code;
 }
 async function setLang(code: string) {
   await loadLang(code); localStorage.setItem('lang', code);
   renderNav(); renderBar();
+  call('node', `lang ${curLang}`);
   if (S.address) { renderWho(); go(S.page); }
 }
+const langPick = () => `<select class="inp lang" id="lang" aria-label="${t('LANGUAGE')}">${langs.map(l => `<option value="${esc(l.code)}"${l.code === curLang ? ' selected' : ''}>${esc(l.native_name)}</option>`).join('')}</select>`;
+/** `after` — нарисовать экран заново, если он не из меню (вход). */
+function bindLang(after?: () => void) {
+  const el = document.getElementById('lang') as HTMLSelectElement | null;
+  if (el) el.onchange = async () => { await setLang(el.value); after?.(); };
+}
+/** Текст ошибки программы. Программы пишут по-русски, поэтому на других языках — только её код. */
+const why = (r: J): string => curLang === 'ru' && r.text ? r.text : t('ERR_GENERIC') + (r.error ? ` (${r.error})` : '');
 
 // ---------- прокрутка цифр (J-095) ----------
 /** Поменять число в `el` на `text`: меняются только цифры, которые стали другими, — они
@@ -109,7 +120,8 @@ function setTheme(t: string) {
 setTheme(localStorage.getItem('theme') || 'dark');
 
 // ---------- вход ----------
-function lockBox(html: string) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}${S.info.ok ? `<div class="locknet">${netTabs()}</div>` : ''}</div>`; bindNetTabs(); addEyes($('lock')); }
+/** `redraw` — экран, где ещё ничего не введено: на нём можно сменить язык. */
+function lockBox(html: string, redraw?: () => void) { document.body.classList.add('locked'); $('lock').innerHTML = `<div class="box" id="box">${html}${S.info.ok ? `<div class="locknet">${netTabs()}${redraw ? langPick() : ''}</div>` : ''}</div>`; bindNetTabs(); if (redraw) bindLang(redraw); addEyes($('lock')); }
 /** Кнопка «показать пароль» у каждого поля пароля (J-117, как `--show-passwords` у кошелька). */
 function addEyes(root: HTMLElement) {
   root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(inp => {
@@ -124,7 +136,7 @@ function addEyes(root: HTMLElement) {
 function walletErr(r: J): string {
   const m: J = { bad_password: 'ERR_BAD_PASSWORD', weak_password: 'ERR_WEAK_PASSWORD', file_exists: 'ERR_FILE_EXISTS',
     bad_words: 'ERR_BAD_WORDS', no_file: 'ERR_NO_FILE', node_offline: 'ERR_NODE_OFFLINE' };
-  return m[r.error] ? t(m[r.error]) : r.text || t('ERR_GENERIC');
+  return m[r.error] ? t(m[r.error]) : why(r);
 }
 async function loadWallets() { const r = await call('wallet', 'wallets'); S.wallets = r.ok ? r.wallets || [] : []; }
 /** Открытый кошелёк в списке: по отметке программы (после пароля) или по пути файла (до пароля). */
@@ -158,7 +170,7 @@ function askNetwork(net: string) {
     const b = $('netyes') as HTMLButtonElement; b.disabled = true; b.textContent = t('NET_SWITCHING');
     const r = JSON.parse(await invoke('set_network', { net }));
     if (r.ok) return location.reload();
-    b.disabled = false; b.textContent = t('NET_SWITCH'); $('neterr').textContent = r.text || t('ERR_GENERIC');
+    b.disabled = false; b.textContent = t('NET_SWITCH'); $('neterr').textContent = why(r);
   };
 }
 
@@ -166,6 +178,7 @@ async function start() {
   S.info = JSON.parse(await invoke('info'));
   if (!S.info.ok) return lockBox(`<div class="h bad">${t('START_FAILED')}</div><p class="mu">${esc(S.info.text)}</p><p class="sm mu">${t('START_FAILED_HINT')}</p>`);
   renderBar(); poll(); setInterval(poll, 3000);
+  call('node', `lang ${curLang}`);
   const st = JSON.parse(await invoke('wallet_open', { path: '' }));
   S.openPath = st.path || '';
   await loadWallets();
@@ -181,7 +194,7 @@ function showPassword(error = '') {
    <input class="inp" id="pass" type="password" placeholder="${t('PASSWORD')}" autofocus>
    <div class="err" id="err">${esc(error)}</div>
    <button class="btn" style="width:100%" id="go">${t('LOGIN')}</button>
-   <div style="display:flex;justify-content:space-between;margin-top:14px"><span class="lk" id="other">${t('OTHER_WALLET')}</span><span class="lk" id="forgot">${t('FORGOT_PASSWORD')}</span></div>`);
+   <div style="display:flex;justify-content:space-between;margin-top:14px"><span class="lk" id="other">${t('OTHER_WALLET')}</span><span class="lk" id="forgot">${t('FORGOT_PASSWORD')}</span></div>`, () => showPassword());
   const go = async () => {
     const p = ($('pass') as HTMLInputElement).value; if (!p) return;
     ($('go') as HTMLButtonElement).disabled = true;
@@ -223,7 +236,7 @@ function showList() {
    <div style="border-top:1px solid var(--line);margin:10px 0"></div>
    <div class="wr" id="new"><span class="ac">＋</span>${t('CREATE_NEW')}</div>
    <div class="wr" id="rest"><span class="ac">⚿</span>${t('RESTORE_WORDS')}</div>
-   <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`);
+   <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`, showList);
   document.querySelectorAll<HTMLElement>('#box .wr[data-i]').forEach(el => el.onclick = () => openPath(S.wallets[Number(el.dataset.i)].path));
   $('new').onclick = showCreate; $('rest').onclick = () => showRestore(); $('file').onclick = WEB ? webPickFile : showFile;
 }
@@ -746,7 +759,7 @@ async function checkFee() {
   lastFee = r;
   if (!r.ok) {
     const m: J = { bad_address: 'ERR_BAD_ADDRESS', bad_amount: 'ERR_BAD_AMOUNT', not_enough_funds: 'ERR_NOT_ENOUGH', node_offline: 'ERR_NODE_OFFLINE' };
-    $('fee').innerHTML = `<span class="bad">${esc(m[r.error] ? t(m[r.error]) : r.text)}</span>`; return;
+    $('fee').innerHTML = `<span class="bad">${esc(m[r.error] ? t(m[r.error]) : why(r))}</span>`; return;
   }
   const fast = r.fee_fast_nxc && r.fee_fast !== 0 && r.fee_fast !== '0';
   $('fee').innerHTML = `<div class="row"><span>${fast ? t('FAST_TRANSFER') : t('FEE')}</span><span style="color:var(--tx)">${esc(fast ? r.fee_fast_nxc : r.fee_nxc)} NXC</span></div>
@@ -1139,7 +1152,7 @@ function mineTo(): string { return localStorage.getItem('mine_to:' + S.address) 
 async function restartMining() {
   await call('miner', 'stop');
   const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
-  if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : r.text || t('ERR_GENERIC'));
+  if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : why(r));
   refreshMining();
 }
 async function toggleMining() {
@@ -1147,7 +1160,7 @@ async function toggleMining() {
   if (isOn(S.miner)) { const r = await call('miner', 'stop'); toast(t('MINE_STOPPED', r.blocks_found ?? 0)); rates = []; }
   else {
     const r = await call('miner', `start ${mineTo()} ${mineThreads()}`);
-    if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : r.text || t('ERR_GENERIC')); else { localStorage.setItem('mine_addr', S.address); toast(t('MINE_STARTED')); }
+    if (!r.ok) toast(r.error === 'bad_address' ? t('ERR_MINE_ADDRESS') : r.error === 'not_launched' ? launchNote() : why(r)); else { localStorage.setItem('mine_addr', S.address); toast(t('MINE_STARTED')); }
   }
   if (b) b.disabled = false; await refreshMining();
 }
@@ -1327,7 +1340,7 @@ function drawKeeper() {
   const kon = document.getElementById('kon');
   if (kon) kon.onclick = async () => {
     const r = yes(me.has_key) ? await call('node', 'node_key_off') : JSON.parse(await invoke('node_on'));
-    toast(r.ok ? t(yes(me.has_key) ? 'KEEPER_TURNED_OFF' : 'KEEPER_TURNED_ON') : (r.text || t('ERR_GENERIC')));
+    toast(r.ok ? t(yes(me.has_key) ? 'KEEPER_TURNED_OFF' : 'KEEPER_TURNED_ON') : why(r));
     await refreshNode(); drawKeeper();
   };
   const ka = document.getElementById('kauto');
@@ -1433,7 +1446,7 @@ function pageSettings() {
   const dark = document.body.classList.contains('dark');
   const sw = (id: string, label: string, hint: string) => `<div class="row"><div><div>${label}</div><div class="mu sm">${hint}</div></div><div class="sw" id="${id}"></div></div>`;
   $('page').innerHTML = `<div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
-   <div class="row"><span>${t('LANGUAGE')}</span><div class="tabs">${langs.map(l => `<span class="${l.code === curLang ? 'on' : ''}" data-lang="${esc(l.code)}">${esc(l.native_name)}</span>`).join('')}</div></div></div>
+   <div class="row"><span>${t('LANGUAGE')}</span>${langPick()}</div></div>
    <div class="card"><b>${t('NETWORK')}</b><div class="row"><div class="mu sm" style="max-width:60%">${t(isMain() ? 'NET_MAIN_HINT' : 'NET_TEST_HINT')}</div>${netTabs()}</div>
     ${launchNote() ? `<div class="sm ac">${launchNote()}</div>` : ''}</div>
    <div class="card"><b>${t('NAV_NODE')}</b>
@@ -1443,7 +1456,7 @@ function pageSettings() {
    <div class="card"><b>${t('WALLET_DEFAULT_NAME')}</b><div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>`;
   $('td').onclick = () => { setTheme('dark'); pageSettings(); }; $('tl').onclick = () => { setTheme('light'); pageSettings(); };
   $('out').onclick = logout; bindNetTabs();
-  document.querySelectorAll<HTMLElement>('[data-lang]').forEach(el => el.onclick = () => setLang(el.dataset.lang!));
+  bindLang();
   drawBgNotify();
   $('sbg').onclick = async () => {
     const on = $('sbg').classList.contains('go');
@@ -1462,7 +1475,7 @@ function pageSettings() {
     const on = $('snotify').classList.contains('go');
     const r = await call('node', on ? 'notify off' : 'notify on');
     if (r.ok && !on) await call('node', `watch ${S.address}`);
-    drawBgNotify(); toast(r.ok ? t(on ? 'SET_NOTIFY_OFF' : 'SET_NOTIFY_ON') : (r.text || t('ERR_GENERIC')));
+    drawBgNotify(); toast(r.ok ? t(on ? 'SET_NOTIFY_OFF' : 'SET_NOTIFY_ON') : why(r));
   };
 }
 /** Майнинг на сайте (J-142): отдельная страница без ключей, ей передаётся только адрес. Кнопка есть, пока
@@ -1484,7 +1497,7 @@ function webSettings() {
   $('page').innerHTML = `<div class="card"><b>${t('WEB_COPY')}</b><div class="mu sm" style="margin:6px 0 10px">${t('WEB_CACHE_WARN')}</div>
     <button class="btn" id="dl">${t('WEB_SAVE_FILE')}</button> <span class="sm ${webSaved() ? 'ok' : 'bad'}">${t(webSaved() ? 'WEB_COPY_YES' : 'WEB_COPY_NO')}</span></div>
    <div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
-   <div class="row"><span>${t('LANGUAGE')}</span><div class="tabs">${langs.map(l => `<span class="${l.code === curLang ? 'on' : ''}" data-lang="${esc(l.code)}">${esc(l.native_name)}</span>`).join('')}</div></div></div>
+   <div class="row"><span>${t('LANGUAGE')}</span>${langPick()}</div></div>
    <div class="card"><div class="row"><span>${t('NETWORK')}</span><b>${esc(netName())}</b></div>
     ${WEB!.blocks ? `<div class="row"><span>${t('WEB_BLOCKS')}</span><a class="link" href="${esc(WEB!.blocks)}" target="_blank" rel="noopener">${esc(new URL(WEB!.blocks).host)}</a></div>` : ''}
     <div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>
@@ -1494,7 +1507,7 @@ function webSettings() {
   $('td').onclick = () => { setTheme('dark'); webSettings(); }; $('tl').onclick = () => { setTheme('light'); webSettings(); };
   $('out').onclick = logout;
   $('dl').onclick = async () => { if (await webDownload() !== 'cancelled') { localStorage.setItem('saved:' + webFile(), '1'); webSettings(); } };
-  document.querySelectorAll<HTMLElement>('[data-lang]').forEach(el => el.onclick = () => setLang(el.dataset.lang!));
+  bindLang();
 }
 
 /** Переключатели «узел в фоне» и «уведомления» — по настоящему состоянию (метка в папке, ответ узла). */
@@ -1545,7 +1558,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal()
 document.addEventListener('click', e => { const p = $('pop'); if (p.innerHTML && !(e.target as HTMLElement).closest('.pop, #me')) p.innerHTML = ''; });
 const MINI = new URLSearchParams(location.search).get('mini');
 const IS_MINI = !!MINI;
-loadLang(localStorage.getItem('lang') || (navigator.language.startsWith('ru') ? 'ru' : 'en')).then(() => {
+loadLang(localStorage.getItem('lang') || '').then(() => {
   if (MINI === 'node') return startMiniNode();
   if (IS_MINI) return startMini();
   renderNav(); start();

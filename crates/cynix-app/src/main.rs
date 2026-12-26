@@ -446,7 +446,7 @@ mod tests {
         assert!(used.len() > 100, "ключи не нашлись: {}", used.len());
         let reg = std::fs::read_to_string(dir.join("ui/locales/languages.json")).expect("languages.json");
         let codes: Vec<&str> = reg.split("\"code\": \"").skip(1).filter_map(|s| s.split('"').next()).collect();
-        assert!(codes.contains(&"ru") && codes.contains(&"en"));
+        assert!(codes.contains(&"ru") && codes.contains(&"en-US"));
         for lang in codes {
             let text = std::fs::read_to_string(dir.join(format!("ui/locales/{lang}.json"))).expect("файл языка");
             let have: BTreeSet<&str> = text.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\":").map(|(k, _)| k)).collect();
@@ -454,6 +454,23 @@ mod tests {
             let extra: Vec<_> = have.difference(&used).collect();
             assert!(missing.is_empty(), "{lang}.json: нет ключей {missing:?}");
             assert!(extra.is_empty(), "{lang}.json: лишние ключи {extra:?}");
+        }
+    }
+
+    /// Тексты сайтов (J-149): у каждого языка те же ключи, что у английского (США), кроме форм числа.
+    #[test]
+    fn site_texts_have_same_keys_in_every_language() {
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/locales");
+        let keys = |f: &str| -> Vec<String> {
+            let text = std::fs::read_to_string(web.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+            let all = text.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\": ").map(|(k, _)| k.to_owned()));
+            all.filter(|k| !k.contains(' ') && !["one", "few", "many", "other"].contains(&k.as_str())).collect()
+        };
+        let reg = include_str!("../ui/locales/languages.json");
+        let want = keys("en-US.json");
+        assert!(want.len() > 80);
+        for code in reg.split("\"code\": \"").skip(1).filter_map(|s| s.split('"').next()) {
+            assert_eq!(keys(&format!("{code}.json")), want, "{code}");
         }
     }
 }

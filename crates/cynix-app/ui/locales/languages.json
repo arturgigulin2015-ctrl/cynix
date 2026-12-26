@@ -1,7 +1,14 @@
 {
- "default_locale": "ru",
+ "default_locale": "en-US",
  "languages": [
+  {"code": "en-US", "name": "English (US)", "native_name": "English (US)"},
+  {"code": "en-GB", "name": "English (UK)", "native_name": "English (UK)"},
+  {"code": "de", "name": "German", "native_name": "Deutsch"},
+  {"code": "es", "name": "Spanish", "native_name": "Español"},
+  {"code": "fr", "name": "French", "native_name": "Français"},
+  {"code": "pl", "name": "Polish", "native_name": "Polski"},
+  {"code": "pt-BR", "name": "Portuguese (Brazil)", "native_name": "Português (Brasil)"},
   {"code": "ru", "name": "Russian", "native_name": "Русский"},
-  {"code": "en", "name": "English", "native_name": "English"}
+  {"code": "uk", "name": "Ukrainian", "native_name": "Українська"}
  ]
 }

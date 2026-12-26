@@ -1253,7 +1253,7 @@ fn main() {
         let c = command.clone();
         nxc_p2p::app::serve(
             "nxc-node",
-            &["status", "peers", "nodes", "node_status [адрес]", "node_key <секрет> — отвечать на проверки ключом кошелька (J-120)", "node_key_off", "watch <адрес> / unwatch <адрес>", "notify on|off|status — уведомления рабочего стола (J-122)", "votes — голосование майнеров (SPEC 12)", "vote <название> yes|no", "stop"],
+            &["status", "peers", "nodes", "node_status [адрес]", "node_key <секрет> — отвечать на проверки ключом кошелька (J-120)", "node_key_off", "watch <адрес> / unwatch <адрес>", "lang <код> — язык уведомлений (J-149)", "notify on|off|status — уведомления рабочего стола (J-122)", "votes — голосование майнеров (SPEC 12)", "vote <название> yes|no", "stop"],
             stdin.lock(),
             std::io::stdout(),
             |r| c(r),

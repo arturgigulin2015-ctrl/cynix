@@ -336,6 +336,7 @@ impl Launcher {
         // Узел следит за этим кошельком — уведомления «пришло», «созрело» (J-122).
         let watch = format!("watch {}", self.address);
         self.node.call(&watch);
+        self.node.call("lang ru"); // лаунчер в терминале — по-русски
         let cmd = format!("node_status {}", self.address);
         if self.node_auto() && self.node.call(&cmd).get("registered") == "true" {
             self.node_on();
