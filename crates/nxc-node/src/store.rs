@@ -252,7 +252,7 @@ impl Store {
             self.versions.set_len((tip + 1) * 4).map_err(|e| e.to_string())?;
         }
         (self.tip, self.tip_hash) = (tip, c.tip());
-        if tip > self.snap_height + SNAPSHOT_EVERY + c.p.max_reorg_depth {
+        if c.snapshot_height() > self.snap_height + SNAPSHOT_EVERY {
             self.snapshot(c)?;
         }
         Ok(())

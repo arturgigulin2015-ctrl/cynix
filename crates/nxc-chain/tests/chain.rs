@@ -668,6 +668,108 @@ fn light_blocks_do_not_move_difficulty_turns_or_maturity() {
     assert_eq!(r.difficulties_after(&r.tip()), other.difficulties_after(&other.tip()));
 }
 
+/// REGTEST с лёгкими блоками и монетами у `key(1)`.
+fn light_params() -> nxc_consensus::params::Params {
+    let t = nxc_consensus::params::TRIAL;
+    let mut p = REGTEST.clone();
+    p.light_blocks = true;
+    p.light_difficulty = 4;
+    p.light_gap_secs = t.light_gap_secs;
+    p.light_max_txs = t.light_max_txs;
+    p.light_surcharge = t.light_surcharge;
+    p.light_escalation_percent = t.light_escalation_percent;
+    p.light_window_secs = t.light_window_secs;
+    p.light_max_per_sender = t.light_max_per_sender;
+    p.genesis_funds = Box::leak(vec![(key(1).public(), 1_000 * nxc_consensus::amount::COIN)].into_boxed_slice());
+    p
+}
+
+/// `n` обычных блоков, перед каждым — два лёгких. Возвращает все блоки по порядку.
+fn mine_busy(c: &mut Chain, miner: PublicKey, n: u64) -> Vec<Block> {
+    let from = key(1);
+    let mut out = Vec::new();
+    for _ in 0..n {
+        for _ in 0..2 {
+            let ts = c.tip_header().timestamp + c.p.light_gap_secs;
+            let (nonce, fee) = (c.state.account(&from.public()).nonce, c.light_fee(&from.public(), 1_000, ts));
+            c.add_tx(Transfer::signed(&from, c.p.chain_id, nonce, fee, key(2).public(), 1_000, vec![])).unwrap();
+            let mut b = c.light_template(ts).unwrap();
+            while !c.light_pow_ok(&b.header) {
+                b.header.nonce += 1;
+            }
+            assert_eq!(c.submit(b.clone(), ts), Ok(Accepted::Extended));
+            out.push(b);
+        }
+        out.extend(mine(c, miner, 1));
+    }
+    out
+}
+
+/// Регрессия J-151: лёгкие блоки не съедают запас в 100 блоков. Сеть разорвалась: у нас `depth` обычных
+/// и вдвое больше лёгких, у соседей на один обычный больше.
+#[test]
+fn light_blocks_do_not_eat_reorg_limit() {
+    for (depth, joins) in [(40u64, true), (100, true), (101, false)] {
+        let p = light_params();
+        let (mut a, mut b) = (Chain::new(p.clone(), T0), Chain::new(p.clone(), T0));
+        let prefix = mine_busy(&mut a, key(3).public(), 5);
+        feed(&mut b, &prefix);
+        mine_busy(&mut a, key(3).public(), depth);
+        assert_eq!(a.height(), 15 + 3 * depth);
+        let branch = mine_busy(&mut b, key(4).public(), depth + 1);
+        let last = feed(&mut a, &branch).pop().unwrap();
+        if joins {
+            assert_eq!(last, Ok(Accepted::Reorg { depth }));
+            assert_eq!((a.tip(), a.state.root()), (b.tip(), b.state.root()), "сеть снова одна");
+            // Снимок для диска после смены ветки — на глубине предела, и цепь с него поднимается.
+            let (sh, bytes) = a.snapshot();
+            let ids: Vec<_> = (0..=a.height()).map(|h| a.main_id(h).unwrap()).collect();
+            let votes: Vec<_> = (0..=a.height()).map(|h| a.vote_at(h).unwrap()).collect();
+            let recent: Vec<_> = (0..=a.height()).filter_map(|h| a.record(h)).map(|(b, d, w)| (b.clone(), d, w)).collect();
+            let mut r = Chain::restore(p, T0, &ids, &votes, recent, sh, nxc_state::State::decode(&bytes).unwrap()).unwrap();
+            assert_eq!((r.tip(), r.state.root(), r.snapshot_height()), (a.tip(), a.state.root(), sh));
+        } else {
+            assert_eq!(last, Ok(Accepted::DeepReorgRefused { depth }));
+            assert_eq!(a.regular(), 5 + depth, "остались на своей цепи");
+        }
+    }
+}
+
+/// Регрессия J-151: в длинной чужой ветке последний блок испорчен — узел возвращается на свою, а не падает.
+#[test]
+fn long_bad_branch_is_rolled_back() {
+    let mut p = light_params();
+    p.fixed_difficulty = true; // вес блоков одинаковый: победит ветка, где обычных больше
+    let (mut a, mut b) = (Chain::new(p.clone(), T0), Chain::new(p, T0));
+    mine(&mut a, key(3).public(), 60);
+    let (tip, root) = (a.tip(), a.state.root());
+    let mut branch = mine_busy(&mut b, key(4).public(), 61); // 183 блока
+    branch.last_mut().unwrap().header.state_root[0] ^= 1;
+    assert!(feed(&mut a, &branch).pop().unwrap().is_err());
+    assert_eq!((a.tip(), a.state.root(), a.regular()), (tip, root, 60));
+    mine(&mut a, key(3).public(), 1);
+}
+
+/// Регрессия J-151: начало старой боковой ветки не удаляется отдельно от её живого конца — иначе
+/// сложность считалась по обрывку, и правильный блок соседа объявлялся невалидным.
+#[test]
+fn old_side_branch_has_no_holes() {
+    let mut p = REGTEST.clone();
+    p.history_keep_blocks = 500;
+    let (mut a, mut b) = (Chain::new(p.clone(), T0), Chain::new(p, T0));
+    let prefix = mine(&mut a, key(1).public(), 850);
+    feed(&mut b, &prefix);
+    let branch = mine(&mut b, key(2).public(), 152);
+    mine(&mut a, key(1).public(), 101);
+    feed(&mut a, &branch[..100]); // высоты 851–950
+    mine(&mut a, key(1).public(), 49); // на 1000 — уборка
+    let last = feed(&mut a, &branch[100..]).into_iter().find(|r| *r != Ok(Accepted::SideBranch));
+    assert_eq!(last, Some(Ok(Accepted::DeepReorgRefused { depth: 150 })));
+    // Отжившая целиком ветка уходит из памяти.
+    mine(&mut a, key(1).public(), 1_000);
+    assert!(!a.has_body(&branch[0].hash()) && !a.has_body(&branch[151].hash()));
+}
+
 /// У потолка 50.1 млн новых монет нет — майнеру 0.4 NXC платит фонд; монет не прибавляется (J-075).
 #[test]
 fn at_ceiling_miner_is_paid_from_fund() {

@@ -220,7 +220,17 @@ body.grabbing,body.grabbing *{cursor:grabbing!important}
 .sw.go{background:var(--ac)}.sw.go::after{transform:translateX(20px)}
 
 /* сеть: переключатель на экране входа и метка основной сети */
-.lang{width:auto;padding:6px 8px;font-size:13px}.locknet .lang{font-size:12px}
+.lang{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;font-size:13px;color:var(--tx)}.lang .ic{color:var(--mu);flex:none}
+.langs{display:flex;flex-direction:column;gap:2px;margin:12px -10px -8px}
+.langs button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:40px;padding:8px 12px;border:0;border-radius:9px;background:none;color:var(--tx);font:inherit;font-size:14px;text-align:left;cursor:pointer}
+.langs button:hover,.langs button:focus-visible{background:var(--bg);outline:none}.langs .on,.langs .on:hover{background:var(--acbg);color:var(--ac)}
+.locknet:has(.lang){justify-content:space-between}
+@keyframes slide{from{transform:translateY(100%)}}
+@media (max-width:720px){
+ .sheet{align-items:flex-end}
+ .sheet .box{width:100%!important;max-height:85dvh;border-radius:18px 18px 0 0;border-width:1px 0 0;padding:20px 22px calc(20px + env(safe-area-inset-bottom));animation:slide .28s cubic-bezier(.2,.8,.2,1)}
+ .langs button{min-height:48px;font-size:16px}
+}
 .locknet{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);margin-top:14px;padding-top:10px;font-size:12px}
 .net.main{background:var(--ok)}
 

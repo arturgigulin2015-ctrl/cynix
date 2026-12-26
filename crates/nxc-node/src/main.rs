@@ -293,10 +293,10 @@ impl Node {
             r
         };
         if let Ok(Accepted::Reorg { depth }) = result {
-            log(&format!("переключение на более тяжёлую ветку, отменено {depth} блоков"));
+            log(&format!("переключение на более тяжёлую ветку, отменено обычных блоков: {depth}"));
         }
         if let Ok(Accepted::DeepReorgRefused { depth }) = result {
-            log(&format!("ВНИМАНИЕ: более тяжёлая ветка расходится на {depth} блоков — возможен раскол сети"));
+            log(&format!("ВНИМАНИЕ: более тяжёлая ветка расходится на {depth} обычных блоков — возможен раскол сети"));
         }
         Ok(result)
     }

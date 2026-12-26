@@ -136,7 +136,7 @@ pub enum Accepted {
     Extended,
     /// Блок на другой ветке, она легче — просто сохранён.
     SideBranch,
-    /// Ветка стала тяжелее, переключились; `depth` — сколько блоков отменено.
+    /// Ветка стала тяжелее, переключились; `depth` — сколько обычных блоков отменено (J-151).
     Reorg { depth: u64 },
     /// Ветка тяжелее, но расходится глубже `max_reorg_depth`: не переключаемся,
     /// оператору показывается предупреждение «возможен раскол сети» (SPEC 4.4).
@@ -184,8 +184,8 @@ pub struct Chain {
     votes: Vec<u32>,
     /// Предложения, против которых голосует этот узел (SPEC 12.4). По умолчанию — за все.
     pub vote_no: HashSet<String>,
-    /// Отмена последних блоков основной цепи (последний — вершина). Глубже `max_reorg_depth`
-    /// ветку не переключаем, поэтому старые отмены не нужны и удаляются (J-052).
+    /// Отмена последних блоков основной цепи (последний — вершина). Глубже `max_reorg_depth` обычных
+    /// блоков ветку не переключаем, поэтому старые отмены не нужны и удаляются (J-052, J-151).
     undo: VecDeque<Undo>,
     pub state: State,
     pub mempool: Mempool,
@@ -455,7 +455,12 @@ impl Chain {
         for u in self.undo.iter().rev() {
             st.revert(u.clone());
         }
-        (self.height() - self.undo.len() as u64, st.encode())
+        (self.snapshot_height(), st.encode())
+    }
+
+    /// Высота, на которой `snapshot` сейчас снимет состояние.
+    pub fn snapshot_height(&self) -> u64 {
+        self.height() - self.undo.len() as u64
     }
 
     /// Цепь с диска (J-052): хеши основной цепи, последние блоки с их сложностями и весом,
@@ -489,6 +494,7 @@ impl Chain {
                 return Err(format!("нет блока {h}"));
             }
             c.connect(*id).map_err(|e| format!("блок {h} не прошёл проверку: {e:?}"))?;
+            c.tidy();
         }
         Ok(c)
     }
@@ -527,10 +533,6 @@ impl Chain {
 
     pub fn is_main(&self, id: &Hash) -> bool {
         self.entries.get(id).is_some_and(|e| self.main.get(e.height as usize) == Some(id))
-    }
-
-    fn header_of(&self, id: &Hash) -> &Header {
-        &self.entries[id].block.header
     }
 
     /// Сложности следующего блока после `parent`: LWMA по предкам каждого алгоритма.
@@ -1208,9 +1210,6 @@ impl Chain {
             self.turns.push(block.header.height);
         }
         self.undo.push_back(undo);
-        while self.undo.len() as u64 > self.p.max_reorg_depth + 1 {
-            self.undo.pop_front();
-        }
         self.prune();
         for t in &block.txs {
             if let Some((from, _, _)) = t.signer() {
@@ -1232,8 +1231,7 @@ impl Chain {
     }
 
     /// Убрать из памяти блок, вышедший из окна хранения (J-030, J-052): заголовки всех блоков
-    /// узел хранит на диске, в памяти остаются только хеши основной цепи. Раз в 1000 блоков —
-    /// и блоки отживших боковых веток.
+    /// узел хранит на диске, в памяти остаются только хеши основной цепи.
     fn prune(&mut self) {
         let tip = self.height();
         let keep = self.keep_blocks();
@@ -1246,18 +1244,53 @@ impl Chain {
         {
             self.stored_bytes -= e.block.size();
         }
-        if tip.is_multiple_of(1_000) {
-            let main = &self.main;
-            let mut freed = 0;
-            self.entries.retain(|id, e| {
-                let stale = e.height + self.p.max_reorg_depth < tip && main.get(e.height as usize) != Some(id);
-                if stale {
-                    freed += e.block.size();
-                }
-                !stale
-            });
-            self.stored_bytes -= freed;
+    }
+
+    /// Уборка после принятого блока или смены ветки: лишние отмены, раз в 1000 блоков — отжившие
+    /// боковые ветки. Не во время смены ветки: если она сорвётся, понадобится всё старое (J-151).
+    fn tidy(&mut self) {
+        let floor = self.turns[self.regular().saturating_sub(self.p.max_reorg_depth + 1) as usize];
+        let need = (self.height() - floor) as usize;
+        while self.undo.len() > need {
+            self.undo.pop_front();
         }
+        let (tip, keep) = (self.height(), self.keep_blocks());
+        if self.archive || tip <= keep || !tip.is_multiple_of(1_000) {
+            return;
+        }
+        // Боковая ветка живёт или уходит целиком: в живой нельзя оставить дыру — по ней ходят к развилке.
+        let mut live: HashSet<Hash> = HashSet::new();
+        for (id, e) in &self.entries {
+            if e.regular + self.p.max_reorg_depth < self.regular() || self.is_main(id) {
+                continue;
+            }
+            let (mut path, mut cur) = (Vec::new(), *id);
+            let whole = loop {
+                if live.contains(&cur) {
+                    break true;
+                }
+                let Some(x) = self.entries.get(&cur) else { break false };
+                if self.is_main(&cur) {
+                    // Развилка у края хранения: скоро её блоков не станет, такую ветку не держим.
+                    break x.height + keep / 2 > tip;
+                }
+                path.push(cur);
+                cur = x.block.header.prev_hash;
+            };
+            if whole {
+                live.extend(path);
+            }
+        }
+        let main = &self.main;
+        let mut freed = 0;
+        self.entries.retain(|id, e| {
+            let stay = main.get(e.height as usize) == Some(id) || live.contains(id);
+            if !stay {
+                freed += e.block.size();
+            }
+            stay
+        });
+        self.stored_bytes -= freed;
     }
 
     fn disconnect(&mut self) -> Hash {
@@ -1310,6 +1343,7 @@ impl Chain {
                 self.forget_invalid(&id);
                 return Err(e);
             }
+            self.tidy();
             return Ok(Accepted::Extended);
         }
         if work <= self.entries[&tip].work {
@@ -1321,15 +1355,22 @@ impl Chain {
         let mut cur = parent;
         while !self.is_main(&cur) {
             branch.push(cur);
-            cur = self.header_of(&cur).prev_hash;
+            match self.entries.get(&cur) {
+                Some(e) => cur = e.block.header.prev_hash,
+                // Развилка старше окна хранения.
+                None => return Ok(Accepted::DeepReorgRefused { depth: self.regular() }),
+            }
         }
         branch.reverse();
-        let fork_height = self.entries[&cur].height;
-        let depth = self.height() - fork_height;
-        if depth > self.p.max_reorg_depth {
+        let (fork_height, fork_regular) = (self.entries[&cur].height, self.entries[&cur].regular);
+        // Глубина — в обычных блоках: лёгкие запас не съедают (J-151). Отмен может не хватить,
+        // если недавно уже переключились на более короткую ветку.
+        let depth = self.regular() - fork_regular;
+        if depth > self.p.max_reorg_depth || self.height() - fork_height > self.undo.len() as u64 {
             return Ok(Accepted::DeepReorgRefused { depth });
         }
         self.reorg(fork_height, &branch)?;
+        self.tidy();
         Ok(Accepted::Reorg { depth })
     }
 

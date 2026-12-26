@@ -69,12 +69,29 @@ async function setLang(code) {
         go(S.page);
     }
 }
-const langPick = () => `<select class="inp lang" id="lang" aria-label="${t('LANGUAGE')}">${langs.map(l => `<option value="${esc(l.code)}"${l.code === curLang ? ' selected' : ''}>${esc(l.native_name)}</option>`).join('')}</select>`;
-/** `after` — нарисовать экран заново, если он не из меню (вход). */
+const langPick = () => `<button type="button" class="gh lang" id="lang" aria-haspopup="dialog" aria-label="${t('LANGUAGE')}">${ic('globe', 16)}<span>${esc(langs.find(l => l.code === curLang)?.native_name ?? curLang)}</span>${ic('chev', 14)}</button>`;
+/** Кнопка языка: на телефоне список выезжает снизу, на компьютере — окошко посередине.
+ * `after` — нарисовать экран заново, если он не из меню (вход). */
 function bindLang(after) {
     const el = document.getElementById('lang');
-    if (el)
-        el.onchange = async () => { await setLang(el.value); after?.(); };
+    if (!el)
+        return;
+    el.onclick = () => {
+        modal(`<div class="h">${t('LANGUAGE')}</div><div class="langs">${langs.map(l => `<button type="button" lang="${esc(l.code)}" data-lang="${esc(l.code)}"${l.code === curLang ? ' class="on" aria-current="true"' : ''}><span>${esc(l.native_name)}</span>${l.code === curLang ? ic('tick', 18) : ''}</button>`).join('')}</div>`);
+        $('mback').classList.add('sheet');
+        $('mbox').onkeydown = e => { if (e.key === 'Escape') {
+            closeModal();
+            el.focus();
+        } };
+        $('mbox').querySelectorAll('[data-lang]').forEach(b => b.onclick = async () => {
+            closeModal();
+            if (b.dataset.lang !== curLang) {
+                await setLang(b.dataset.lang);
+                after?.();
+            }
+        });
+        $('mbox').querySelector('.on')?.focus({ preventScroll: true });
+    };
 }
 /** Текст ошибки программы. Программы пишут по-русски, поэтому на других языках — только её код. */
 const why = (r) => curLang === 'ru' && r.text ? r.text : t('ERR_GENERIC') + (r.error ? ` (${r.error})` : '');
@@ -579,6 +596,7 @@ const I = {
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
     clock: '<path d="M3.5 12a8.5 8.5 0 102.5-6L3.5 8.5"/><path d="M3.5 4v4.5H8M12 7.5V12l3 2"/>',
     chev: '<path d="M6 9l6 6 6-6"/>',
+    tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
     ne: '<path d="M7 17L17 7M8 7h9v9"/>', sw: '<path d="M17 7L7 17M16 17H7V8"/>',
     pick: '<path d="M14 4l6 6M4 20l9-9M13 3c3 0 6 1 8 3-2-1-5-1-7 1"/>', store: '<path d="M4 9l1-5h14l1 5M4 9v11h16V9M4 9h16M9 20v-6h6v6"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>', wallet: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2"/>',
