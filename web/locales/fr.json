@@ -66,8 +66,7 @@
    "Les montants sont des chaînes de texte en NXC avec 8 décimales, l’heure est en secondes Unix.",
    "Les erreurs contiennent \"ok\": false et un champ \"error\". Le code 404 signifie introuvable, 429 trop de requêtes, 502 pas de connexion au réseau.",
    "Jusqu’à 50 requêtes par seconde depuis une même adresse.",
-   "L’historique couvre les 60 derniers jours.",
-   "Ceci est un réseau de test : les pièces n’ont aucune valeur, et l’adresse de l’API peut changer avant le lancement du réseau principal."
+   "L’historique couvre les 60 derniers jours."
   ],
   "starts": "Démarrage du réseau : {0}. Il n’y a pas de blocs avant.",
   "apid": {
@@ -77,7 +76,10 @@
    "block": "Bloc par numéro ou hash, avec ses opérations",
    "tx": "Opération par hash, avec ses confirmations (tip − height + 1)",
    "address": "Solde et historique d’une adresse. Pour la suite, before=la valeur de next"
-  }
+  },
+  "main": "Principal",
+  "testshort": "Test",
+  "apitest": "Ceci est un réseau de test : les pièces n’ont aucune valeur, et l’adresse de l’API peut changer avant le lancement du réseau principal."
  },
  "kinds": {
   "reward": "Récompense de minage",
@@ -124,11 +126,13 @@
   "early": "Démarrage du réseau : {0}. Gardez la page ouverte, le minage commencera tout seul",
   "lost": "Bloc {0} : quelqu’un a été plus rapide",
   "hard": "Le réseau a grandi : un téléphone ou un navigateur ne peut plus trouver de bloc. Pour miner, utilisez le programme sur un ordinateur.",
-  "note": "Gardez cette page ouverte et l’écran allumé : en arrière-plan, le téléphone suspend le travail. Il chauffe et consomme de la batterie, alors branchez-le. Les pièces du réseau de test n’ont aucune valeur.",
+  "note": "Gardez cette page ouverte et l’écran allumé : en arrière-plan, le téléphone suspend le travail. Il chauffe et consomme de la batterie, alors branchez-le.",
   "u": [
    "{0} s",
    "{0} min",
    "{0} h"
-  ]
+  ],
+  "main": "Principal",
+  "notetest": "Les pièces du réseau de test n’ont aucune valeur."
  }
 }

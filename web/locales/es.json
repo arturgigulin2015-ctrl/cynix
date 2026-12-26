@@ -66,8 +66,7 @@
    "Los importes son cadenas de texto en NXC con 8 decimales; la hora son segundos Unix.",
    "Los errores tienen \"ok\": false y un campo \"error\". El código 404 significa no encontrado; 429, demasiadas solicitudes; 502, sin conexión con la red.",
    "Hasta 50 solicitudes por segundo desde una misma dirección.",
-   "El historial abarca los últimos 60 días.",
-   "Esta es una red de prueba: las monedas no tienen valor y la dirección de la API puede cambiar antes del lanzamiento de la red principal."
+   "El historial abarca los últimos 60 días."
   ],
   "starts": "Inicio de la red: {0}. Antes de eso no hay bloques.",
   "apid": {
@@ -77,7 +76,10 @@
    "block": "Bloque por número o hash, con sus operaciones",
    "tx": "Operación por hash, con confirmaciones (tip − height + 1)",
    "address": "Saldo e historial de una dirección. Para ver más, before=el valor de next"
-  }
+  },
+  "main": "Principal",
+  "testshort": "De prueba",
+  "apitest": "Esta es una red de prueba: las monedas no tienen valor y la dirección de la API puede cambiar antes del lanzamiento de la red principal."
  },
  "kinds": {
   "reward": "Recompensa de minería",
@@ -124,11 +126,13 @@
   "early": "Inicio de la red: {0}. Deja la página abierta y empezará por sí sola",
   "lost": "Bloque {0}: alguien fue más rápido",
   "hard": "La red ha crecido: un teléfono o navegador ya no puede encontrar un bloque. Para minar, usa el programa en una computadora.",
-  "note": "Deja esta página abierta y la pantalla encendida: en segundo plano, los teléfonos pausan el trabajo. El teléfono se calienta y gasta batería, así que conéctalo al cargador. Las monedas de la red de prueba no tienen valor.",
+  "note": "Deja esta página abierta y la pantalla encendida: en segundo plano, los teléfonos pausan el trabajo. El teléfono se calienta y gasta batería, así que conéctalo al cargador.",
   "u": [
    "{0} s",
    "{0} min",
    "{0} h"
-  ]
+  ],
+  "main": "Principal",
+  "notetest": "Las monedas de la red de prueba no tienen valor."
  }
 }

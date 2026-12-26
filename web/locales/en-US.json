@@ -65,8 +65,7 @@
    "Amounts are strings in NXC with 8 decimals, time is Unix seconds.",
    "Errors have \"ok\": false and an \"error\" field. Code 404 means not found, 429 too many requests, 502 no connection to the network.",
    "Up to 50 requests per second from one address.",
-   "History covers the last 60 days.",
-   "This is a test network: coins have no value, and the API address may change before the main network launches."
+   "History covers the last 60 days."
   ],
   "starts": "The network starts at {0}. There are no blocks before that.",
   "apid": {
@@ -76,7 +75,10 @@
    "block": "Block by number or hash, with operations",
    "tx": "Operation by hash, with confirmations (tip − height + 1)",
    "address": "Balance and history of an address. For more, before=the next value"
-  }
+  },
+  "main": "Main",
+  "testshort": "Test",
+  "apitest": "This is a test network: coins have no value, and the API address may change before the main network launches."
  },
  "kinds": {
   "reward": "Mining reward",
@@ -123,11 +125,13 @@
   "early": "The network starts at {0}. Keep the page open and it will begin by itself",
   "lost": "Block {0}: someone was faster",
   "hard": "The network has grown: a phone or browser can no longer find a block. Use the program on a computer to mine.",
-  "note": "Keep this page open and the screen on: phones pause work in the background. The phone gets warm and uses battery, so plug it in. Test network coins have no value.",
+  "note": "Keep this page open and the screen on: phones pause work in the background. The phone gets warm and uses battery, so plug it in.",
   "u": [
    "{0} s",
    "{0} min",
    "{0} h"
-  ]
+  ],
+  "main": "Main",
+  "notetest": "Test network coins have no value."
  }
 }

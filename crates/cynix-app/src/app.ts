@@ -395,7 +395,9 @@ function webIntro(): string {
   return `<div class="weblogo"><img src="logo.png" alt=""><b>Cynix</b></div>${ios && !home ? `<div class="khint">${ic('info', 16)}<span>${t('WEB_IOS_HOME')}</span></div>` : ''}`;
 }
 const webFile = () => current()?.path || S.openPath;
-const webSaved = () => localStorage.getItem('saved:' + webFile()) === '1';
+/** Отметка «файл скачан»: у кошельков разных сетей имена могут совпасть. */
+const savedKey = (WEB?.own ?? '') + 'saved:';
+const webSaved = () => localStorage.getItem(savedKey + webFile()) === '1';
 /** Отдать файл человеку: где браузер умеет — он сам выбирает папку. `started` — ушёл в загрузки, итог странице не виден. */
 async function webDownload(): Promise<'saved' | 'started' | 'cancelled'> {
   const blob: Blob = await invoke('file_get', { path: webFile() }), w = window as any;
@@ -417,7 +419,7 @@ function webSaveStep(): Promise<void> {
      <div class="khint">${ic('info', 16)}<span>${t('WEB_CACHE_WARN')}</span></div>
      <button class="btn" style="width:100%;margin-top:8px" id="dl">${t('WEB_SAVE_FILE')}</button>
      <button class="gh" style="width:100%;margin-top:8px;justify-content:center" id="go" disabled>${t('WEB_SAVED_YES')}</button>`);
-    const ok = () => { localStorage.setItem('saved:' + webFile(), '1'); navigator.storage?.persist?.().catch(() => {}); done(); };
+    const ok = () => { localStorage.setItem(savedKey + webFile(), '1'); navigator.storage?.persist?.().catch(() => {}); done(); };
     $('dl').onclick = async () => { const r = await webDownload(); if (r === 'saved') ok(); else if (r === 'started') ($('go') as HTMLButtonElement).disabled = false; };
     $('go').onclick = ok;
   });
@@ -428,7 +430,7 @@ function webPickFile() {
     const f = i.files?.[0]; if (!f) return;
     const r = await invoke('file_put', { name: fileName(f.name.replace(/\.nxcw$/i, '')), data: await f.arrayBuffer() });
     if (!r.ok) return toast(t('WEB_BAD_FILE'));
-    localStorage.setItem('saved:' + r.path, '1');
+    localStorage.setItem(savedKey + r.path, '1');
     navigator.storage?.persist?.().catch(() => {});
     openPath(r.path);
   };
@@ -1510,15 +1512,15 @@ function webSettings() {
     <button class="btn" id="dl">${t('WEB_SAVE_FILE')}</button> <span class="sm ${webSaved() ? 'ok' : 'bad'}">${t(webSaved() ? 'WEB_COPY_YES' : 'WEB_COPY_NO')}</span></div>
    <div class="card"><b>${t('APPEARANCE')}</b><div class="row"><span>${t('THEME')}</span><div class="tabs"><span class="${dark ? 'on' : ''}" id="td">${t('THEME_DARK')}</span><span class="${dark ? '' : 'on'}" id="tl">${t('THEME_LIGHT')}</span></div></div>
    <div class="row"><span>${t('LANGUAGE')}</span>${langPick()}</div></div>
-   <div class="card"><div class="row"><span>${t('NETWORK')}</span><b>${esc(netName())}</b></div>
+   <div class="card"><div class="row"><span>${t('NETWORK')}</span>${netTabs()}</div>${launchNote() ? `<div class="sm ac">${launchNote()}</div>` : ''}
     ${WEB!.blocks ? `<div class="row"><span>${t('WEB_BLOCKS')}</span><a class="link" href="${esc(WEB!.blocks)}" target="_blank" rel="noopener">${esc(new URL(WEB!.blocks).host)}</a></div>` : ''}
     <div class="row"><span>${t('LOG_OUT_WALLET')}</span><button class="gh" id="out">${t('LOG_OUT')}</button></div></div>
    ${webMineCard()}
    <div class="card mu sm">${t('WEB_SMALL_SUMS')}</div>`;
-  bindWebMine();
+  bindWebMine(); bindNetTabs();
   $('td').onclick = () => { setTheme('dark'); webSettings(); }; $('tl').onclick = () => { setTheme('light'); webSettings(); };
   $('out').onclick = logout;
-  $('dl').onclick = async () => { if (await webDownload() !== 'cancelled') { localStorage.setItem('saved:' + webFile(), '1'); webSettings(); } };
+  $('dl').onclick = async () => { if (await webDownload() !== 'cancelled') { localStorage.setItem(savedKey + webFile(), '1'); webSettings(); } };
   bindLang();
 }
 

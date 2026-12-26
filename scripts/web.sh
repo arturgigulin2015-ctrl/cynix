@@ -2,13 +2,14 @@
 # Собрать сайты: кошелёк target/web/wallet (J-140), блоки target/web/blocks (J-141), майнинг target/web/mine (J-142) — docs/WEB.md.
 #   ./scripts/web.sh                  — для проверки у себя (шлюз раздаёт и страницу)
 #   ./scripts/web.sh https://шлюз/    — для GitHub, со ссылками сайтов друг на друга
+#   ./scripts/web.sh https://шлюз/ main — две сети, основная первой (J-152): её шлюз — https://шлюз/main/, страница майнинга — target/web/mine-main
 set -euo pipefail
 cd "$(dirname "$0")/.."
-GATE="${1:-}"; NET=testnet
+GATE="${1:-}"; NET=testnet; NETS="{ testnet: '$GATE' }"
+if [ "${2:-}" = main ]; then NET=mainnet; NETS="{ mainnet: '${GATE}main/', testnet: '$GATE' }"; fi
 WALLET="${GATE:+https://cynix-crypto.github.io/}"; BLOCKS="${GATE:+https://cynix-block.github.io/}"
 UI=crates/cynix-app/ui; W=target/web/wallet; B=target/web/blocks; M=target/web/mine
-# Майнинг — только с нашего сервера: правила GitHub Pages его запрещают.
-MINE="${GATE}mine/"
+# Майнинг — только с нашего сервера (правила GitHub Pages его запрещают): `mine/` у шлюза каждой сети.
 # Файл публичный: без путей этого компьютера внутри (заменяет rustflags из .cargo/config.toml).
 RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" --remap-path-prefix=$PWD=nxc --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust" \
   cargo build --release -q -p nxc-web-wallet -p nxc-web-miner --target wasm32-unknown-unknown
@@ -20,10 +21,14 @@ cp -r "$UI"/{app.js,style.css,locales,vendor} "$W/"
 cp web/wallet/* "$W/"; cp web/blocks/* "$B/"; cp web/mine/* web/blocks/style.css "$M/"
 for d in "$B" "$M"; do cp web/lang.js "$d/"; mkdir -p "$d/locales"; cp web/locales/*.json "$UI/locales/languages.json" "$d/locales/"; done
 rm "$W/locales/README.md"
-echo "window.CYNIX_WEB = { net: '$NET', gateway: '$GATE', blocks: '$BLOCKS', mine: '$MINE' };" > "$W/config.js"
-echo "window.CYNIX_BLOCKS = { gateway: '$GATE', wallet: '$WALLET' };" > "$B/config.js"
-echo "window.CYNIX_MINE = { net: '$NET', blocks: '$BLOCKS', wallet: '$WALLET' };" > "$M/config.js"
-for d in "$W" "$B" "$M"; do
+echo "window.CYNIX_WEB = { net: '$NET', nets: $NETS, blocks: '$BLOCKS' };" > "$W/config.js"
+echo "window.CYNIX_BLOCKS = { net: '$NET', nets: $NETS, wallet: '$WALLET' };" > "$B/config.js"
+MS=("$M"); [ "$NET" = testnet ] || { rm -rf "$M-main"; cp -r "$M" "$M-main"; MS+=("$M-main"); }
+for d in "${MS[@]}"; do
+  n=testnet; q=; [ "$NET" = testnet ] || q="?net=testnet"; [ "$d" = "$M" ] || { n=mainnet; q=; }
+  echo "window.CYNIX_MINE = { net: '$n', blocks: '${BLOCKS:+$BLOCKS$q}', wallet: '$WALLET' };" > "$d/config.js"
+done
+for d in "$W" "$B" "${MS[@]}"; do
   cp assets/icons/cynix-dark.png "$d/logo.png"
   sed -i "s| __GATEWAY__|${GATE:+ $GATE}|" "$d/index.html"
   # GitHub разрешает браузеру 10 минут не спрашивать о новом: номер сборки в адресе файла заставляет взять свежий.
@@ -31,4 +36,4 @@ for d in "$W" "$B" "$M"; do
   sed -i -E "s#(src|href)=\"([A-Za-z/]+\.(js|css))\"#\1=\"\2?v=$V\"#g" "$d/index.html"
 done
 [ -n "$GATE" ] || cp -r "$M" "$W/mine" # у себя всё раздаёт один шлюз
-du -sh "$W" "$B" "$M"
+du -sh "$W" "$B" "${MS[@]}"

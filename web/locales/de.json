@@ -65,8 +65,7 @@
    "Beträge sind Zeichenketten in NXC mit 8 Nachkommastellen, die Zeit ist in Unix-Sekunden.",
    "Fehler enthalten \"ok\": false und ein Feld \"error\". Code 404 heißt nicht gefunden, 429 zu viele Anfragen, 502 keine Verbindung zum Netzwerk.",
    "Bis zu 50 Anfragen pro Sekunde von einer Adresse.",
-   "Der Verlauf umfasst die letzten 60 Tage.",
-   "Das ist ein Testnetz: Die Münzen haben keinen Wert, und die API-Adresse kann sich vor dem Start des Hauptnetzes ändern."
+   "Der Verlauf umfasst die letzten 60 Tage."
   ],
   "starts": "Start des Netzwerks: {0}. Davor gibt es keine Blöcke.",
   "apid": {
@@ -76,7 +75,10 @@
    "block": "Block nach Nummer oder Hash, mit Vorgängen",
    "tx": "Vorgang nach Hash, mit Bestätigungen (tip − height + 1)",
    "address": "Guthaben und Verlauf einer Adresse. Für weitere: before=Wert von next"
-  }
+  },
+  "main": "Hauptnetz",
+  "testshort": "Testnetz",
+  "apitest": "Das ist ein Testnetz: Die Münzen haben keinen Wert, und die API-Adresse kann sich vor dem Start des Hauptnetzes ändern."
  },
  "kinds": {
   "reward": "Mining-Belohnung",
@@ -123,11 +125,13 @@
   "early": "Start des Netzwerks: {0}. Lass die Seite offen, dann geht es von selbst los",
   "lost": "Block {0}: Jemand war schneller",
   "hard": "Das Netzwerk ist gewachsen: Ein Handy oder Browser kann keinen Block mehr finden. Nutze zum Mining das Programm auf einem Computer.",
-  "note": "Lass diese Seite offen und den Bildschirm an: Im Hintergrund halten Handys die Arbeit an. Das Handy wird warm und verbraucht Akku, also schließ es ans Ladegerät an. Münzen im Testnetz haben keinen Wert.",
+  "note": "Lass diese Seite offen und den Bildschirm an: Im Hintergrund halten Handys die Arbeit an. Das Handy wird warm und verbraucht Akku, also schließ es ans Ladegerät an.",
   "u": [
    "{0} s",
    "{0} Min.",
    "{0} Std."
-  ]
+  ],
+  "main": "Hauptnetz",
+  "notetest": "Münzen im Testnetz haben keinen Wert."
  }
 }

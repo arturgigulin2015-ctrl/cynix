@@ -1,6 +1,7 @@
 // Сайт с блоками (J-141, docs/WEB.md): показывает готовые ответы шлюза (`/api`), сам ничего не считает.
 (async () => {
-  const { gateway, wallet } = window.CYNIX_BLOCKS;
+  const { nets, net: usual, wallet } = window.CYNIX_BLOCKS, asked = new URLSearchParams(location.search).get('net');
+  const net = nets[asked] !== undefined ? asked : usual, gateway = nets[net]; // сеть — в адресе: ссылкой можно поделиться (J-152)
   const I = await window.CYNIX_LANG('blocks', '', () => { texts(); show(true); });
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -80,7 +81,7 @@
     const shape = { status: 'status', supply: 'supply', blocks: 'blocks?before=0', block: 'block/{number|hash}', tx: 'tx/{hash}', address: 'address/{M1…}?before=0' };
     return `<div class="card"><h1>${I.t.apih}</h1><p>${I.t.apit}</p><p>${full(base)}</p>${Object.keys(shape).map(k => `<div class="row ep"><a class="mono" href="${esc(base + ex[k])}" target="_blank" rel="noopener">GET ${esc(shape[k])}</a><span class="mu">${I.t.apid[k]}</span></div>`).join('')}</div>
      <div class="card"><h2>${I.t.apil}</h2><p class="mu">${I.t.apilt}</p>${['tx/{hash}', 'block/{number|hash}', 'address/{M1…}'].map(x => `<div class="row ep">${full(here + '#/' + x)}</div>`).join('')}</div>
-     <div class="card"><ul>${I.t.apin.map(x => `<li>${x}</li>`).join('')}</ul></div>`;
+     <div class="card"><ul>${[...I.t.apin, ...net === 'mainnet' ? [] : [I.t.apitest]].map(x => `<li>${x}</li>`).join('')}</ul></div>`;
   }
 
   let turn = 0, timer = 0;
@@ -106,7 +107,8 @@
   };
   function texts() {
     $('q').placeholder = I.t.search; $('find').textContent = I.t.find; $('title').textContent = I.t.title;
-    $('foot').innerHTML = `<a href="#/api">API</a><a href="https://github.com/arturgigulin2015-ctrl/cynix" target="_blank" rel="noopener">${I.t.code}</a>${wallet ? `<a href="${esc(wallet)}">${I.t.wallet}</a>` : ''}`; $('net').textContent = I.t.test;
+    $('foot').innerHTML = `<a href="#/api">API</a><a href="https://github.com/arturgigulin2015-ctrl/cynix" target="_blank" rel="noopener">${I.t.code}</a>${wallet ? `<a href="${esc(wallet)}">${I.t.wallet}</a>` : ''}`;
+    $('net').innerHTML = Object.keys(nets).length > 1 ? ['mainnet', 'testnet'].map(n => `<a href="${n === usual ? './' : '?net=' + n}"${n === net ? ' class="on" aria-current="true"' : ''}>${n === 'mainnet' ? I.t.main : I.t.testshort}</a>`).join('') : esc(net === 'mainnet' ? I.t.main : I.t.test); $('net').classList.toggle('nets', Object.keys(nets).length > 1);
     if (wallet) { $('wallet').hidden = false; $('wallet').href = wallet; $('wallet').textContent = I.t.wallet; }
   }
   const light = on => { document.documentElement.classList.toggle('light', on); localStorage.setItem('theme', on ? 'light' : 'dark'); };

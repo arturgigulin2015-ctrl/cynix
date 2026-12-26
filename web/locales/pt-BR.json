@@ -66,8 +66,7 @@
    "Os valores são textos (strings) em NXC com 8 casas decimais; a hora é em segundos Unix.",
    "Os erros têm \"ok\": false e um campo \"error\". O código 404 significa não encontrado; 429, pedidos demais; 502, sem conexão com a rede.",
    "Até 50 pedidos por segundo de um mesmo endereço.",
-   "O histórico cobre os últimos 60 dias.",
-   "Esta é uma rede de teste: as moedas não têm valor, e o endereço da API pode mudar antes do lançamento da rede principal."
+   "O histórico cobre os últimos 60 dias."
   ],
   "starts": "Início da rede: {0}. Antes disso não há blocos.",
   "apid": {
@@ -77,7 +76,10 @@
    "block": "Bloco por número ou hash, com as operações",
    "tx": "Operação por hash, com confirmações (tip − height + 1)",
    "address": "Saldo e histórico de um endereço. Para ver mais, before=o valor de next"
-  }
+  },
+  "main": "Principal",
+  "testshort": "De teste",
+  "apitest": "Esta é uma rede de teste: as moedas não têm valor, e o endereço da API pode mudar antes do lançamento da rede principal."
  },
  "kinds": {
   "reward": "Recompensa de mineração",
@@ -124,11 +126,13 @@
   "early": "Início da rede: {0}. Deixe a página aberta e ela começará sozinha",
   "lost": "Bloco {0}: alguém foi mais rápido",
   "hard": "A rede cresceu: um celular ou navegador não consegue mais encontrar um bloco. Para minerar, use o programa em um computador.",
-  "note": "Deixe esta página aberta e a tela ligada: em segundo plano, os celulares pausam o trabalho. O celular esquenta e gasta bateria, então deixe-o carregando. As moedas da rede de teste não têm valor.",
+  "note": "Deixe esta página aberta e a tela ligada: em segundo plano, os celulares pausam o trabalho. O celular esquenta e gasta bateria, então deixe-o carregando.",
   "u": [
    "{0} s",
    "{0} min",
    "{0} h"
-  ]
+  ],
+  "main": "Principal",
+  "notetest": "As moedas da rede de teste não têm valor."
  }
 }

@@ -2,7 +2,12 @@
 // в localStorage этого сайта, всегда зашифрованные (J-140, docs/WEB.md).
 (() => {
   if (top !== self) { document.documentElement.remove(); return; } // чужая страница не должна показывать кошелёк внутри себя
-  const { net, gateway } = window.CYNIX_WEB, KEY = 'file:';
+  const C = window.CYNIX_WEB, has = p => Object.keys(localStorage).some(k => k.startsWith(p));
+  // У каждой сети свои кошельки (J-152). Сеть не выбирали, а тестовый кошелёк здесь уже есть — остаёмся с ним.
+  const MAIN = 'main:', picked = localStorage.getItem('net');
+  const net = C.nets[picked] !== undefined ? picked : C.nets.testnet !== undefined && has('file:') ? 'testnet' : C.net;
+  const own = net === 'mainnet' ? MAIN : '', KEY = own + 'file:', gateway = C.gateway = C.nets[net];
+  C.mine = gateway + 'mine/'; C.own = own; if (C.blocks && net !== C.net) C.blocks += '?net=' + net;
   const pack = u => btoa(Array.from(u, c => String.fromCharCode(c)).join(''));
   const unpack = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const files = {};
@@ -28,13 +33,14 @@
   const NO = JSON.stringify({ ok: false, error: 'not_in_browser', text: '' });
   let open = '';
   const cmds = {
-    info: () => run('info', net),
+    info: async () => JSON.stringify({ ...JSON.parse(await run('info', net)), can_switch: Object.keys(C.nets).length > 1 }),
+    set_network: ({ net }) => { localStorage.setItem('net', net); return '{"ok":true}'; },
     call: ({ prog, cmd }) => prog === 'wallet' ? run('call', cmd) : prog === 'node' && cmd === 'status' ? run('node_status', net) : NO,
     wallet_open: async ({ path }) => {
-      open = path || localStorage.getItem('last') || 'wallet.nxcw';
+      open = path || localStorage.getItem(own + 'last') || 'wallet.nxcw';
       return JSON.stringify({ ...JSON.parse(await run('open', net, open)), path: open });
     },
-    wallet_remember: () => localStorage.setItem('last', open),
+    wallet_remember: () => localStorage.setItem(own + 'last', open),
     file_get: ({ path }) => new Blob([unpack(localStorage.getItem(KEY + path))], { type: 'application/octet-stream' }),
     file_put: async ({ name, data }) => {
       const u = new Uint8Array(data);

@@ -67,8 +67,7 @@
    "Kwoty to teksty w NXC z 8 miejscami po kropce, czas to sekundy Unix.",
    "Błąd ma \"ok\": false i pole \"error\". Kod 404 to brak wyniku, 429 — za dużo zapytań, 502 — brak połączenia z siecią.",
    "Do 50 zapytań na sekundę z jednego adresu.",
-   "Historia obejmuje ostatnie 60 dni.",
-   "To sieć testowa: monety nie mają wartości, a adres API może się zmienić przed startem sieci głównej."
+   "Historia obejmuje ostatnie 60 dni."
   ],
   "starts": "Start sieci: {0}. Wcześniej nie będzie bloków.",
   "apid": {
@@ -78,7 +77,10 @@
    "block": "Blok po numerze lub hashu, z operacjami",
    "tx": "Operacja po hashu, z liczbą potwierdzeń (tip − height + 1)",
    "address": "Saldo i historia adresu. Dalej: before=wartość next"
-  }
+  },
+  "main": "Główna",
+  "testshort": "Testowa",
+  "apitest": "To sieć testowa: monety nie mają wartości, a adres API może się zmienić przed startem sieci głównej."
  },
  "kinds": {
   "reward": "Nagroda za kopanie",
@@ -125,11 +127,13 @@
   "early": "Start sieci: {0}. Zostaw stronę otwartą, a kopanie zacznie się samo",
   "lost": "Blok {0}: ktoś był szybszy",
   "hard": "Sieć urosła: telefon ani przeglądarka nie znajdą już bloku. Kopać można programem na komputerze.",
-  "note": "Trzymaj tę stronę otwartą, a ekran włączony: w tle telefon wstrzymuje pracę. Telefon się grzeje i zużywa baterię, więc podłącz go do ładowania. Monety z sieci testowej nie mają wartości.",
+  "note": "Trzymaj tę stronę otwartą, a ekran włączony: w tle telefon wstrzymuje pracę. Telefon się grzeje i zużywa baterię, więc podłącz go do ładowania.",
   "u": [
    "{0} s",
    "{0} min",
    "{0} godz."
-  ]
+  ],
+  "main": "Główna",
+  "notetest": "Monety z sieci testowej nie mają wartości."
  }
 }

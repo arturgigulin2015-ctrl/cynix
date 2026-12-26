@@ -8,7 +8,7 @@ a.link{text-decoration:none}
  .side{display:contents}
  .who{order:0;margin:0;padding:8px 14px;background:var(--side);border-bottom:1px solid var(--line)}
  .who .mini{display:none}
- .main{order:1;flex:1}
+ #root>.main{order:1;flex:1}
  .page{padding:12px}
  .bar{padding:5px 14px;justify-content:center}
  nav{order:2;flex:none;flex-direction:row;margin:0;gap:0;background:var(--side);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}

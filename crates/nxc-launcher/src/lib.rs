@@ -212,9 +212,21 @@ fn network_file() -> PathBuf {
     expand("~/.cynix/network")
 }
 
-/// Сеть, выбранная человеком в настройках; пока не выбирал — тестовая.
+/// Сеть, выбранная человеком в настройках. Не выбирал — основная, когда ей назначена дата; но у кого
+/// уже есть папка тестовой сети, тот остаётся в ней: иначе показалось бы, что кошелёк пропал (J-152).
 fn chosen_network() -> String {
-    std::fs::read_to_string(network_file()).ok().map(|s| s.trim().to_string()).filter(|s| s == "mainnet").unwrap_or_else(|| "testnet".into())
+    let saved = std::fs::read_to_string(network_file()).ok();
+    let dated = nxc_consensus::params::MAINNET.launch_time().is_some();
+    network_or_default(saved.as_deref(), dated, expand("~/.cynix/testnet").exists()).into()
+}
+
+fn network_or_default(saved: Option<&str>, dated: bool, tested: bool) -> &'static str {
+    match saved.map(str::trim) {
+        Some("mainnet") => "mainnet",
+        Some("testnet") => "testnet",
+        _ if dated && !tested => "mainnet",
+        _ => "testnet",
+    }
 }
 
 /// Запомнить выбранную сеть — для окна и лаунчера в терминале.
@@ -380,6 +392,15 @@ mod tests {
         let all: Vec<u16> = ["mainnet", "testnet", "regtest"].iter().flat_map(|n| (0..9).flat_map(|k| [base_port(n) + k, base_port(n) + k + CONTROL_OFFSET])).collect();
         assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len());
         assert!(params("mainnet").is_some_and(|p| p.name == "mainnet") && params("bitcoin").is_none());
+    }
+
+    #[test]
+    fn newcomers_get_mainnet_testers_stay() {
+        assert_eq!(network_or_default(None, false, false), "testnet", "даты нет — основной сети ещё нет");
+        assert_eq!(network_or_default(None, true, false), "mainnet");
+        assert_eq!(network_or_default(None, true, true), "testnet");
+        assert_eq!(network_or_default(Some("mainnet\n"), true, true), "mainnet");
+        assert_eq!(network_or_default(Some("testnet\n"), true, false), "testnet");
     }
 
     #[test]

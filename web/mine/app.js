@@ -59,8 +59,8 @@
   function stop() { run++; clearTimeout(timer); workers.forEach(w => w.terminate()); workers = []; hashes = []; lock?.release(); lock = null; document.body.classList.remove('on'); $('title').textContent = I.t.start; say(() => I.t.idle); }
   const on = () => workers.length > 0;
   function texts() {
-    $('net').textContent = I.t.test; $('title').textContent = on() ? I.t.on : I.t.start; $('go').setAttribute('aria-label', I.t.start);
-    $('l1').textContent = I.t.rate; $('l2').textContent = I.t.eta; $('l3').textContent = I.t.found; $('la').textContent = I.t.addr; $('lp').textContent = I.f(I.t.power, $('power').value, max); $('lj').textContent = I.t.log; if (!$('log').firstElementChild) $('log').textContent = I.t.empty; $('note').textContent = I.t.note;
+    $('net').textContent = net === 'mainnet' ? I.t.main : I.t.test; $('title').textContent = on() ? I.t.on : I.t.start; $('go').setAttribute('aria-label', I.t.start);
+    $('l1').textContent = I.t.rate; $('l2').textContent = I.t.eta; $('l3').textContent = I.t.found; $('la').textContent = I.t.addr; $('lp').textContent = I.f(I.t.power, $('power').value, max); $('lj').textContent = I.t.log; if (!$('log').firstElementChild) $('log').textContent = I.t.empty; $('note').textContent = I.t.note + (net === 'mainnet' ? '' : ' ' + I.t.notetest);
     if (blocks) { $('blocks').hidden = false; $('blocks').href = blocks; $('blocks').textContent = I.t.blocks; } $('state').textContent = state();
   }
   $('power').max = max; $('power').value = Math.max(1, Math.floor(max / 2));
