@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "Otwiera się tymi samymi 12 słowami co ten, ale ma własny adres. Zachowaj słowa: bez nich prezent przepadnie. Jeden portfel, jedno miejsce.",
  "GIFT_DONE": "Jesteś na liście",
  "GIFT_DONE_TEXT": "{0} NXC pojawi się tutaj z pierwszym wykopanym blokiem sieci głównej, 1 stycznia. Otwiera się tymi samymi słowami:",
+ "GIFT_OPEN": "Otwórz główny portfel",
+ "GIFT_WAIT": "Sieć jeszcze nie działa. {0} NXC trafi do tego portfela z pierwszym wykopanym blokiem.",
  "GIFT_ERR_EARLY": "Nie wszystkie warunki są spełnione",
  "GIFT_ERR_FULL": "Wszystkie miejsca są zajęte",
  "GIFT_ERR_MANY": "Zbyt wiele zgłoszeń z tego połączenia",

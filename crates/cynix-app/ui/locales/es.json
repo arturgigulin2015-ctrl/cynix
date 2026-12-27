@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "Se abre con las mismas 12 palabras que esta, pero tiene su propia dirección. Guarda las palabras: sin ellas el regalo se pierde. Una billetera, una plaza.",
  "GIFT_DONE": "Estás en la lista",
  "GIFT_DONE_TEXT": "{0} NXC aparecerán aquí con el primer bloque minado de la red principal, el 1 de enero. Se abre con las mismas palabras:",
+ "GIFT_OPEN": "Abrir billetera principal",
+ "GIFT_WAIT": "La red aún no se ha lanzado. {0} NXC llegarán a esta billetera con el primer bloque minado.",
  "GIFT_ERR_EARLY": "Aún no se cumplen todas las condiciones",
  "GIFT_ERR_FULL": "Todas las plazas están ocupadas",
  "GIFT_ERR_MANY": "Demasiadas solicitudes desde esta conexión",

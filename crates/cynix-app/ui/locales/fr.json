@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "Il s’ouvre avec les mêmes 12 mots que celui-ci, mais possède sa propre adresse. Gardez les mots : sans eux, le cadeau est perdu. Un portefeuille, une place.",
  "GIFT_DONE": "Vous êtes sur la liste",
  "GIFT_DONE_TEXT": "{0} NXC apparaîtront ici avec le premier bloc miné du réseau principal, le 1er janvier. S’ouvre avec les mêmes mots :",
+ "GIFT_OPEN": "Ouvrir le portefeuille principal",
+ "GIFT_WAIT": "Le réseau n’est pas encore lancé. {0} NXC arriveront dans ce portefeuille avec le premier bloc miné.",
  "GIFT_ERR_EARLY": "Toutes les conditions ne sont pas encore remplies",
  "GIFT_ERR_FULL": "Toutes les places sont prises",
  "GIFT_ERR_MANY": "Trop d’inscriptions depuis cette connexion",

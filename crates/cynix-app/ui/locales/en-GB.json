@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "It opens with the same 12 words as this wallet, but has its own address. Keep the words: without them the gift is lost. One wallet, one place.",
  "GIFT_DONE": "You are on the list",
  "GIFT_DONE_TEXT": "{0} NXC will appear here with the first mined block of the main network, on 1 January. It opens with the same words:",
+ "GIFT_OPEN": "Open main wallet",
+ "GIFT_WAIT": "The network has not started yet. {0} NXC will arrive in this wallet with the first mined block.",
  "GIFT_ERR_EARLY": "Not all conditions are met yet",
  "GIFT_ERR_FULL": "All places are taken",
  "GIFT_ERR_MANY": "Too many entries from this internet connection",

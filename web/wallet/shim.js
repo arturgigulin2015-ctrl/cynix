@@ -5,9 +5,13 @@
   const C = window.CYNIX_WEB, has = p => Object.keys(localStorage).some(k => k.startsWith(p));
   // У каждой сети свои кошельки (J-152). Сеть не выбирали, а тестовый кошелёк здесь уже есть — остаёмся с ним.
   const MAIN = 'main:', picked = localStorage.getItem('net');
-  const net = C.nets[picked] !== undefined ? picked : C.nets.testnet !== undefined && has('file:') ? 'testnet' : C.net;
+  const net = C.nets[picked] !== undefined ? picked : C.net === 'mainnet' && has(MAIN + 'file:') ? 'mainnet' : C.nets.testnet !== undefined && has('file:') ? 'testnet' : C.net;
   const own = net === 'mainnet' ? MAIN : '', KEY = own + 'file:', gateway = C.gateway = C.nets[net];
   C.mine = gateway + 'mine/'; C.own = own; if (C.blocks && net !== C.net) C.blocks += '?net=' + net;
+  // Основной кошелёк открывается и до запуска сети (J-154), но спрашивать сеть ещё не о чем.
+  const early = net === 'mainnet' && C.launch > 0, OFFLINE = /^(status|create|create24|password2|restore|unlock2?|lock|address|wallets|wallet_\w+)( |$)/;
+  if (early) C.blocks = C.mine = '';
+  const NOT_YET = JSON.stringify({ ok: false, error: 'not_launched', text: '' });
   const pack = u => btoa(Array.from(u, c => String.fromCharCode(c)).join(''));
   const unpack = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
   const files = {};
@@ -33,21 +37,30 @@
   const NO = JSON.stringify({ ok: false, error: 'not_in_browser', text: '' });
   let open = '';
   const cmds = {
-    info: async () => JSON.stringify({ ...JSON.parse(await run('info', net)), can_switch: Object.keys(C.nets).length > 1 }),
+    info: async () => JSON.stringify({ ...JSON.parse(await run('info', net)), ...(early ? { launch_time: C.launch } : {}), can_switch: Object.keys(C.nets).length > 1 }),
     set_network: ({ net }) => { localStorage.setItem('net', net); return '{"ok":true}'; },
-    call: ({ prog, cmd }) => prog === 'wallet' ? run('call', cmd) : prog === 'node' && cmd === 'status' ? run('node_status', net) : NO,
+    call: ({ prog, cmd }) => early && (prog !== 'wallet' || !OFFLINE.test(cmd)) ? NOT_YET : prog === 'wallet' ? run('call', cmd) : prog === 'node' && cmd === 'status' ? run('node_status', net) : NO,
     wallet_open: async ({ path }) => {
       open = path || localStorage.getItem(own + 'last') || 'wallet.nxcw';
       return JSON.stringify({ ...JSON.parse(await run('open', net, open)), path: open });
     },
     wallet_remember: () => localStorage.setItem(own + 'last', open),
     // Подарок к запуску (J-153): те же слова в основной сети. Там кошелёк ждёт под своим именем файла,
-    // а сайт сам перейдёт в основную сеть, когда она появится в config.js.
-    gift_save: () => {
-      const name = open.replace(/\.nxcw$/, '') + '-main.nxcw';
+    // а сайт после запуска сам начнёт с основной сети (выше, `net`).
+    gift_save: ({ title, address }) => {
+      const name = open.replace(/\.nxcw$/, '') + '-main.nxcw', list = MAIN + 'file:wallets.txt';
+      const was = localStorage.getItem(list), text = was ? new TextDecoder().decode(unpack(was)) : '';
+      if (!text.includes(address)) localStorage.setItem(list, pack(new TextEncoder().encode(`${text}${title}\t${address}\t1\t${name}\n`)));
       localStorage.setItem(MAIN + 'file:' + name, localStorage.getItem(KEY + open));
-      localStorage.setItem(MAIN + 'last', name); localStorage.setItem('net', 'mainnet');
+      localStorage.setItem(MAIN + 'last', name);
     },
+    // Кошельки другой сети — чтобы они были видны в том же списке (J-154). Строки — как в `registry.rs`.
+    other_wallets: () => {
+      const other = net === 'mainnet' ? 'testnet' : 'mainnet', raw = localStorage.getItem((other === 'mainnet' ? MAIN : '') + 'file:wallets.txt');
+      if (C.nets[other] === undefined || !raw) return [];
+      return new TextDecoder().decode(unpack(raw)).split('\n').map(l => l.split('\t')).filter(f => f.length >= 4).map(([name, address, , path]) => ({ name, address, path, net: other }));
+    },
+    open_other: ({ net, path }) => { localStorage.setItem((net === 'mainnet' ? MAIN : '') + 'last', path); localStorage.setItem('net', net); location.reload(); },
     file_get: ({ path }) => new Blob([unpack(localStorage.getItem(KEY + path))], { type: 'application/octet-stream' }),
     file_put: async ({ name, data }) => {
       const u = new Uint8Array(data);

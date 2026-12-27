@@ -53,7 +53,7 @@ impl Gifts {
         Ok(Self { file, list: Mutex::new((list, HashMap::new())) })
     }
 
-    /// Условия акции и как дела у этого тестового адреса.
+    /// Условия акции и как дела у этого адреса: тестового или уже записанного основного.
     pub fn status(&self, test: Option<Key>, done: impl Fn(&Key) -> (u64, u64)) -> Reply {
         self.status_at(now(), test, done)
     }
@@ -69,7 +69,7 @@ impl Gifts {
             .num("need_blocks", LAUNCH_GIFT_BLOCKS)
             .num("need_sends", LAUNCH_GIFT_SENDS);
         let Some(t) = test else { return r };
-        let main = l.0.iter().find(|e| e.test == t).map(|e| address(&e.main).to_uppercase()).unwrap_or_default();
+        let main = l.0.iter().find(|e| e.test == t || e.main == t).map(|e| address(&e.main).to_uppercase()).unwrap_or_default();
         let (blocks, sends) = done(&t);
         r.num("blocks", blocks).num("sends", sends).str("main", &main)
     }
@@ -155,6 +155,7 @@ mod tests {
         let me = Keypair::from_secret(&[1; 32]).public();
         has(g.status_at(t, Some(me), one), &format!("\"taken\":{taken}"));
         has(g.status_at(t, Some(me), one), "\"main\":\"M1");
+        has(g.status_at(t, Some(Keypair::from_secret(&[101; 32]).public()), one), "\"main\":\"M1");
         for i in taken..LAUNCH_GIFT_MAX as u64 {
             let i = 100 + i as u8;
             has(g.join_at(t, &nxc_wallet::gift::claim(&Keypair::from_secret(&[i; 32]), &Keypair::from_secret(&[[i; 16], [1; 16]].concat().try_into().unwrap()).public()), ip(i), two), "\"ok\":true");

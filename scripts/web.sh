@@ -3,10 +3,12 @@
 #   ./scripts/web.sh                  — для проверки у себя (шлюз раздаёт и страницу)
 #   ./scripts/web.sh https://шлюз/    — для GitHub, со ссылками сайтов друг на друга
 #   ./scripts/web.sh https://шлюз/ main — две сети, основная первой (J-152): её шлюз — https://шлюз/main/, страница майнинга — target/web/mine-main
+#   ./scripts/web.sh https://шлюз/ early — до запуска (J-154): как без аргумента, но основной кошелёк уже можно открыть
 set -euo pipefail
 cd "$(dirname "$0")/.."
 GATE="${1:-}"; NET=testnet; NETS="{ testnet: '$GATE' }"
 if [ "${2:-}" = main ]; then NET=mainnet; NETS="{ mainnet: '${GATE}main/', testnet: '$GATE' }"; fi
+LAUNCH=0; [ "${2:-}" != early ] || { LAUNCH=1798804800; NETS="{ testnet: '$GATE', mainnet: '${GATE}main/' }"; } # 01.01.2027 12:00 UTC, дата объявлена
 WALLET="${GATE:+https://cynix-crypto.github.io/}"; BLOCKS="${GATE:+https://cynix-block.github.io/}"
 UI=crates/cynix-app/ui; W=target/web/wallet; B=target/web/blocks; M=target/web/mine
 # Майнинг — только с нашего сервера (правила GitHub Pages его запрещают): `mine/` у шлюза каждой сети.
@@ -21,8 +23,8 @@ cp -r "$UI"/{app.js,style.css,locales,vendor} "$W/"
 cp web/wallet/* "$W/"; cp web/blocks/* "$B/"; cp web/mine/* web/blocks/style.css "$M/"
 for d in "$B" "$M"; do cp web/lang.js "$d/"; mkdir -p "$d/locales"; cp web/locales/*.json "$UI/locales/languages.json" "$d/locales/"; done
 rm "$W/locales/README.md"
-echo "window.CYNIX_WEB = { net: '$NET', nets: $NETS, blocks: '$BLOCKS' };" > "$W/config.js"
-echo "window.CYNIX_BLOCKS = { net: '$NET', nets: $NETS, wallet: '$WALLET' };" > "$B/config.js"
+echo "window.CYNIX_WEB = { net: '$NET', nets: $NETS, launch: $LAUNCH, blocks: '$BLOCKS' };" > "$W/config.js"
+echo "window.CYNIX_BLOCKS = { net: '$NET', nets: $([ "$LAUNCH" = 0 ] && echo "$NETS" || echo "{ testnet: '$GATE' }"), wallet: '$WALLET' };" > "$B/config.js"
 MS=("$M"); [ "$NET" = testnet ] || { rm -rf "$M-main"; cp -r "$M" "$M-main"; MS+=("$M-main"); }
 for d in "${MS[@]}"; do
   n=testnet; q=; [ "$NET" = testnet ] || q="?net=testnet"; [ "$d" = "$M" ] || { n=mainnet; q=; }

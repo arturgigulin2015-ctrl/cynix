@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "Sie öffnet sich mit denselben 12 Wörtern wie diese Wallet, hat aber eine eigene Adresse. Bewahre die Wörter auf: Ohne sie ist das Geschenk verloren. Eine Wallet, ein Platz.",
  "GIFT_DONE": "Du stehst auf der Liste",
  "GIFT_DONE_TEXT": "{0} NXC erscheinen hier mit dem ersten geschürften Block des Hauptnetzes am 1. Januar. Öffnet sich mit denselben Wörtern:",
+ "GIFT_OPEN": "Haupt-Wallet öffnen",
+ "GIFT_WAIT": "Das Netz ist noch nicht gestartet. {0} NXC kommen mit dem ersten geschürften Block in diese Wallet.",
  "GIFT_ERR_EARLY": "Noch nicht alle Bedingungen erfüllt",
  "GIFT_ERR_FULL": "Alle Plätze sind vergeben",
  "GIFT_ERR_MANY": "Zu viele Anmeldungen über diese Internetverbindung",

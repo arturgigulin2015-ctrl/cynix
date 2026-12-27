@@ -147,9 +147,13 @@ function addEyes(root: HTMLElement) {
 function walletErr(r: J): string {
   const m: J = { bad_password: 'ERR_BAD_PASSWORD', weak_password: 'ERR_WEAK_PASSWORD', file_exists: 'ERR_FILE_EXISTS',
     bad_words: 'ERR_BAD_WORDS', no_file: 'ERR_NO_FILE', node_offline: 'ERR_NODE_OFFLINE' };
-  return m[r.error] ? t(m[r.error]) : why(r);
+  return r.error === 'not_launched' ? launchNote() : m[r.error] ? t(m[r.error]) : why(r);
 }
-async function loadWallets() { const r = await call('wallet', 'wallets'); S.wallets = r.ok ? r.wallets || [] : []; }
+/** Кошельки другой сети в общем списке (только сайт, J-154): щелчок переключает сеть и открывает кошелёк. */
+let others: J[] = [];
+const otherRows = () => others.map((w, i) => `<div class="wr" data-o="${i}">${avatar(w.name, w.address, 32)}<div><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu sm">${esc(short(w.address))}</div></div><span class="sm ac" style="margin-left:auto">${t(w.net === 'mainnet' ? 'NET_MAIN' : 'NET_TEST')}</span></div>`).join('');
+function bindOthers() { document.querySelectorAll<HTMLElement>('[data-o]').forEach(el => el.onclick = () => { const w = others[Number(el.dataset.o)]; if (S.sending) return toast(t('WAIT_TRANSFER')); invoke('open_other', { net: w.net, path: w.path }); }); }
+async function loadWallets() { if (WEB) others = await invoke('other_wallets'); const r = await call('wallet', 'wallets'); S.wallets = r.ok ? r.wallets || [] : []; }
 /** Открытый кошелёк в списке: по отметке программы (после пароля) или по пути файла (до пароля). */
 const isCurrent = (w: J) => w.current === true || w.current === 'true' || (!!S.openPath && w.path === S.openPath);
 function current(): J | undefined { return S.wallets.find(isCurrent); }
@@ -243,12 +247,13 @@ function showList() {
   if (WEB) document.body.classList.toggle('hasw', S.wallets.length > 0);
   const rows = S.wallets.filter(w => w.exists !== false && w.exists !== 'false').map((w, i) => `<div class="wr" data-i="${i}">${avatar(w.name, w.address, 32)}<div><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu sm">${esc(short(w.address))}</div></div></div>`).join('');
   lockBox(`${WEB ? webIntro() : ''}<div style="font-weight:500;margin-bottom:10px">${t(WEB ? 'WEB_WALLETS_HERE' : 'WALLETS_ON_DEVICE')}</div>
-   ${rows || `<div class="mu sm" style="margin-bottom:8px">${t('NO_WALLETS')}</div>`}
+   ${rows + otherRows() || `<div class="mu sm" style="margin-bottom:8px">${t('NO_WALLETS')}</div>`}
    <div style="border-top:1px solid var(--line);margin:10px 0"></div>
    <div class="wr" id="new"><span class="ac">＋</span>${t('CREATE_NEW')}</div>
    <div class="wr" id="rest"><span class="ac">⚿</span>${t('RESTORE_WORDS')}</div>
    <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`, showList);
   document.querySelectorAll<HTMLElement>('#box .wr[data-i]').forEach(el => el.onclick = () => openPath(S.wallets[Number(el.dataset.i)].path));
+  bindOthers();
   $('new').onclick = showCreate; $('rest').onclick = () => showRestore(); $('file').onclick = WEB ? webPickFile : showFile;
 }
 
@@ -490,13 +495,14 @@ function renderMini() {
 }
 function togglePop() {
   if ($('pop').innerHTML) { $('pop').innerHTML = ''; return; }
-  $('pop').innerHTML = `<div class="pop">${S.wallets.map((w, i) => `<div class="wr" data-i="${i}">${avatar(w.name, w.address, 30)}<div style="min-width:0"><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu" style="font-size:11px">${esc(short(w.address))}</div></div>${isCurrent(w) ? `<span class="ac" style="margin-left:auto">✓</span>` : ''}</div>`).join('')}
+  $('pop').innerHTML = `<div class="pop">${S.wallets.map((w, i) => `<div class="wr" data-i="${i}">${avatar(w.name, w.address, 30)}<div style="min-width:0"><div>${esc(w.name || t('NO_NAME'))}</div><div class="mu" style="font-size:11px">${esc(short(w.address))}</div></div>${isCurrent(w) ? `<span class="ac" style="margin-left:auto">✓</span>` : ''}</div>`).join('')}${otherRows()}
    <div class="poprow"><button class="gh" id="add">${ic('plus', 15)}${t('ADD')}</button><button class="gh" id="edit">${ic('pen', 15)}${t('EDIT')}</button><button class="gh" id="out" title="${t('LOG_OUT')}">${ic('out', 15)}</button></div></div>`;
   document.querySelectorAll<HTMLElement>('.pop .wr[data-i]').forEach(el => el.onclick = async () => {
     const w = S.wallets[Number(el.dataset.i)]; $('pop').innerHTML = '';
     if (isCurrent(w)) return;
     await call('wallet', 'lock'); S.balance = {}; S.address = ''; openPath(w.path);
   });
+  bindOthers();
   $('add').onclick = async () => { await call('wallet', 'lock'); S.address = ''; $('pop').innerHTML = ''; showList(); };
   $('edit').onclick = () => { $('pop').innerHTML = ''; editWallet(); };
   $('out').onclick = logout;
@@ -583,6 +589,7 @@ const nonzero = (v: unknown) => v !== undefined && v !== 0 && v !== '0' && v !==
 
 function heroAmount(): string {
   const b = S.balance;
+  if (b.error === 'not_launched') return `<div class="big">0 <span class="cur">NXC</span></div><div class="hsub">${t('BAR_NOT_LAUNCHED')}</div>`;
   if (!b.ok) return `<div class="big">${b.error === 'node_offline' ? `<span style="font-size:22px">${t('NO_NODE_LOWER')}</span>` : '…'}</div><div class="hsub">&nbsp;</div>`;
 
   return `<div class="big"><span class="bnum" id="balnum"></span> <span class="cur">NXC</span></div><div class="hsub">${heroSub()}</div>`;
@@ -647,7 +654,7 @@ function emptyHistory(): string {
 async function loadRecent() {
   const r = await call('wallet', 'history 0 100');
   if (r.ok) { S.recent = r.items || []; S.histErr = ''; S.histHeight = r.height; }
-  else S.histErr = r.error === 'node_old' ? t('NODE_OLD') : walletErr(r);
+  else S.histErr = r.error === 'not_launched' ? '' : r.error === 'node_old' ? t('NODE_OLD') : walletErr(r);
   const el = document.getElementById('recent'); if (el) el.innerHTML = historyRows(S.recent.slice(0, 10), false) || emptyHistory();
 }
 
@@ -674,7 +681,7 @@ async function moreHistory() {
   histLoading = false;
   if (S.page !== 'history') return;
   if (r.ok) { hist = hist.concat(r.items || []); histNext = Number(r.next) || 0; S.histErr = ''; }
-  else { S.histErr = r.error === 'node_old' ? t('NODE_OLD') : walletErr(r); histNext = 0; }
+  else { S.histErr = r.error === 'not_launched' ? '' : r.error === 'node_old' ? t('NODE_OLD') : walletErr(r); histNext = 0; }
   drawHistory();
 }
 
@@ -1512,9 +1519,9 @@ function bindWebMine() {
 const openWebMine = () => { window.open(new URL(WEB!.mine, location.href).href + `#${S.address.toUpperCase()}/${curLang}`, '_blank', 'noopener'); };
 /** Подарок к запуску (SPEC 3.8, J-153): условия и отметки даёт шлюз тестовой сети; у других шлюзов карточки нет. */
 let gift: J | null = null;
-const giftUrl = (rest = '') => new URL('api/gift' + rest, new URL(WEB!.gateway || '.', location.href)).href;
+const giftUrl = (rest = '') => new URL('api/gift' + rest, new URL(WEB!.nets.testnet || '.', location.href)).href;
 async function loadGift() {
-  if (!WEB || isMain() || !S.address) return;
+  if (!WEB || !S.address) return;
   const who = S.address, r = await fetch(giftUrl('/' + who)).then(x => x.json()).catch(() => null);
   if (who !== S.address || !r?.ok || !r.until) return;
   const was = JSON.stringify(gift); gift = { ...r, who };
@@ -1523,7 +1530,9 @@ async function loadGift() {
 }
 function giftCard(): string {
   if (!gift || gift.who !== S.address) return '';
-  if (gift.main) return `<div class="card"><b class="ok">${t('GIFT_DONE')}</b><div class="mu sm" style="margin:6px 0">${t('GIFT_DONE_TEXT', gift.amount)}</div><div class="mono sm" style="word-break:break-all">${esc(gift.main)}</div></div>`;
+  // В основной сети — напоминание, пока не пришёл первый блок.
+  if (isMain()) return gift.main && !(Number(S.node.height) > 0) ? `<div class="card"><b class="ok">${t('GIFT_TITLE', gift.amount)}</b><div class="mu sm" style="margin-top:6px">${t('GIFT_WAIT', gift.amount)}</div></div>` : '';
+  if (gift.main) return `<div class="card"><b class="ok">${t('GIFT_DONE')}</b><div class="mu sm" style="margin:6px 0">${t('GIFT_DONE_TEXT', gift.amount)}</div><div class="mono sm" style="word-break:break-all">${esc(gift.main)}</div>${others.some(w => w.address === gift!.main) ? `<button class="gh" id="giftopen" style="width:100%;margin-top:10px">${t('GIFT_OPEN')}</button>` : ''}</div>`;
   if (!yes(gift.open)) return '';
   const mined = gift.blocks >= gift.need_blocks, sent = gift.sends >= gift.need_sends, ready = mined && sent, until = new Date(gift.until * 1000).toLocaleString(lang(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return `<div class="card"><b class="ac">${t('GIFT_TITLE', gift.amount)}</b><div class="mu sm" style="margin:6px 0">${t('GIFT_TEXT', gift.need_blocks, gift.need_sends, esc(until), gift.amount)}</div>
@@ -1534,6 +1543,7 @@ function giftCard(): string {
 function bindGift() {
   const m = document.getElementById('giftmine'), g = document.getElementById('giftgo');
   if (m) m.onclick = openWebMine;
+  const o = document.getElementById('giftopen'), w = others.find(w => w.address === gift?.main); if (o && w) o.onclick = () => { if (S.sending) return toast(t('WAIT_TRANSFER')); invoke('open_other', { net: w.net, path: w.path }); };
   const s = document.getElementById('giftsend'); if (s) s.onclick = () => go('send');
   if (g) g.onclick = () => {
     modal(`<div class="h" style="margin-bottom:10px">${t('GIFT_CREATE')}</div><div class="mu">${t('GIFT_CREATE_TEXT')}</div><div class="err" id="gifterr"></div>
@@ -1543,7 +1553,7 @@ function bindGift() {
       const b = $('giftyes') as HTMLButtonElement; b.disabled = true;
       const c = await call('wallet', 'gift_claim');
       const r = c.ok ? await fetch(giftUrl(), { method: 'post', body: c.claim }).then(x => x.json()).catch(() => ({ ok: false, error: 'node_offline' })) : c;
-      if (r.ok) { await invoke('gift_save'); closeModal(); await loadGift(); return; }
+      if (r.ok) { await invoke('gift_save', { title: S.name, address: c.main }); await loadWallets(); closeModal(); await loadGift(); return; }
       b.disabled = false;
       const e: J = { gift_early: 'GIFT_ERR_EARLY', gift_full: 'GIFT_ERR_FULL', gift_closed: 'GIFT_ERR_FULL', gift_many: 'GIFT_ERR_MANY', gift_used: 'GIFT_ERR_USED' };
       $('gifterr').textContent = e[r.error] ? t(e[r.error]) : walletErr(r);
@@ -1582,7 +1592,8 @@ function renderBar() {
   if (miniOn) return;
   const n = S.node, m = S.miner;
   if (WEB) {
-    $('bar').innerHTML = `<span class="net${isMain() ? ' main' : ''}">${esc(netName())}</span><span><span class="dot" style="background:var(--${n.ok ? 'ok' : 'bad'})"></span>${t(n.ok ? 'WEB_ONLINE' : 'WEB_OFFLINE')}</span><span>${t('BAR_HEIGHT')} <b>${esc(n.height ?? '…')}</b></span>`;
+    const soon = !yes(S.info.launched);
+    $('bar').innerHTML = `<span class="net${isMain() ? ' main' : ''}">${esc(netName())}</span><span><span class="dot" style="background:var(--${soon ? 'ac' : n.ok ? 'ok' : 'bad'})"></span>${t(soon ? 'BAR_NOT_LAUNCHED' : n.ok ? 'WEB_ONLINE' : 'WEB_OFFLINE')}</span>${soon ? '' : `<span>${t('BAR_HEIGHT')} <b>${esc(n.height ?? '…')}</b></span>`}`;
     return;
   }
   const sync = n.ok && !yes(S.info.launched) ? ['var(--ac)', t('BAR_NOT_LAUNCHED')] : !n.ok ? ['var(--bad)', t('BAR_NODE_DOWN')] : n.syncing === true || n.syncing === 'true' ? ['var(--ac)', t('BAR_SYNCING')] : ['var(--ok)', t('BAR_SYNCED')];

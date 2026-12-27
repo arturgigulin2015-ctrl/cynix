@@ -466,6 +466,8 @@
  "GIFT_CREATE_TEXT": "Ela abre com as mesmas 12 palavras desta, mas tem endereço próprio. Guarde as palavras: sem elas o presente se perde. Uma carteira, uma vaga.",
  "GIFT_DONE": "Você está na lista",
  "GIFT_DONE_TEXT": "{0} NXC aparecerão aqui com o primeiro bloco minerado da rede principal, em 1º de janeiro. Abre com as mesmas palavras:",
+ "GIFT_OPEN": "Abrir carteira principal",
+ "GIFT_WAIT": "A rede ainda não foi lançada. {0} NXC chegarão a esta carteira com o primeiro bloco minerado.",
  "GIFT_ERR_EARLY": "Nem todas as condições foram cumpridas",
  "GIFT_ERR_FULL": "Todas as vagas foram ocupadas",
  "GIFT_ERR_MANY": "Inscrições demais a partir desta conexão",
