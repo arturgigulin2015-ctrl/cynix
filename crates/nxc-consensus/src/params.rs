@@ -280,6 +280,8 @@ pub struct Params {
     /// без него начальный блок не вычислить и нельзя тайно накопить блоки заранее, даже зная дату (J-150).
     pub genesis_secret: [u8; 32],
     pub genesis_funds: &'static [([u8; 32], u64)],
+    /// Кому первый намайненный блок создаёт по `LAUNCH_GIFT` (SPEC 3.8, J-153). Вписывается в день запуска.
+    pub launch_gifts: &'static [[u8; 32]],
     /// Адреса узлов для первого подключения («host:port»), если пиры не заданы вручную.
     /// Временно — пока нет автоматического поиска узлов (J-055).
     pub seed_peers: &'static [&'static str],
@@ -292,6 +294,18 @@ pub struct Params {
     /// прошло `vote_lock_in_windows + 1` окон: иначе их бит покажется чужим обновлением.
     pub deployments: &'static [Deployment],
 }
+
+/// Подарок к запуску (SPEC 3.8, решение пользователя, J-153): сколько монет получает каждый из списка.
+pub const LAUNCH_GIFT: u64 = 500 * COIN;
+/// Мест в списке не больше.
+pub const LAUNCH_GIFT_MAX: usize = 100;
+/// Условия записи (правило шлюза, не сети): столько намайненных блоков и переводов
+/// на другие счета в тестовой сети, до этого времени
+/// (01.01.2027 10:00 UTC — за 2 часа до запуска, чтобы успеть вписать список), столько мест с одного адреса сети.
+pub const LAUNCH_GIFT_BLOCKS: u64 = 1;
+pub const LAUNCH_GIFT_SENDS: u64 = 5;
+pub const LAUNCH_GIFT_UNTIL: u64 = 1_798_797_600;
+pub const LAUNCH_GIFT_PER_IP: u64 = 3;
 
 /// Пробное голосование тестовых сетей: ничего не меняет, только показывает, что голосование работает (J-135).
 const TEST_VOTE: &[Deployment] = &[Deployment { name: "test-vote", bit: 0, start_height: 0, timeout_height: 262_800 }];
@@ -438,6 +452,7 @@ pub const MAINNET: Params = Params {
     genesis_time: LAUNCH_NOT_SET,
     genesis_secret: [0; 32], // вписывается вместе с датой в день запуска
     genesis_funds: &[],
+    launch_gifts: &[], // вписывается вместе с датой в день запуска
     fixed_difficulty: false,
     // Мини-блок перевода: перевод проходит и без майнеров (решение пользователя, J-144).
     light_blocks: true,
@@ -647,6 +662,15 @@ mod tests {
             assert!(!p.launched(LAUNCH_NOT_SET - 1));
         }
         assert!(!TESTNET.launched(TESTNET.genesis_time - 1) && TESTNET.launched(TESTNET.genesis_time) && REGTEST.launched(1_700_000_000));
+    }
+
+    /// Список подарков: не длиннее обещанного и без повторов — иначе один получил бы дважды (J-153).
+    #[test]
+    fn launch_gifts_are_unique_and_bounded() {
+        let l = MAINNET.launch_gifts;
+        assert!(l.len() <= LAUNCH_GIFT_MAX && l.iter().enumerate().all(|(i, k)| !l[..i].contains(k)));
+        assert!(TESTNET.launch_gifts.is_empty());
+        assert_eq!(LAUNCH_GIFT * LAUNCH_GIFT_MAX as u64, 50_000 * COIN, "0.1% лимита монет");
     }
 
     /// Неделя теста проверяет правила настоящей сети, а не похожие (J-143).

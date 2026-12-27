@@ -454,5 +454,20 @@
  "WEB_BLOCKS": "Explorateur de blocs",
  "WEB_SMALL_SUMS": "Le portefeuille web est pratique pour les petites sommes. Les plus grosses sont plus en sécurité dans l’application Cynix.",
  "WEB_ONLINE": "Connecté au réseau",
- "WEB_OFFLINE": "Pas de connexion au réseau"
+ "WEB_OFFLINE": "Pas de connexion au réseau",
+ "GIFT_TITLE": "Cadeau de lancement : {0} NXC",
+ "GIFT_TEXT": "Trouvez {0} bloc et faites {1} transferts vers d’autres portefeuilles sur le réseau de test avant le {2}. Le premier bloc miné du réseau principal créera {3} NXC pour vous.",
+ "GIFT_BLOCKS": "Blocs trouvés : {0} sur {1}",
+ "GIFT_SENDS": "Transferts effectués : {0} sur {1}",
+ "GIFT_HINT": "La récompense est utilisable après 10 blocs de plus. Envoyez un petit montant vers un autre portefeuille : celui d’un ami ou votre second.",
+ "GIFT_PLACES": "Places prises : {0} sur {1}",
+ "GIFT_MINE": "Commencer à miner",
+ "GIFT_CREATE": "Créer le portefeuille principal",
+ "GIFT_CREATE_TEXT": "Il s’ouvre avec les mêmes 12 mots que celui-ci, mais possède sa propre adresse. Gardez les mots : sans eux, le cadeau est perdu. Un portefeuille, une place.",
+ "GIFT_DONE": "Vous êtes sur la liste",
+ "GIFT_DONE_TEXT": "{0} NXC apparaîtront ici avec le premier bloc miné du réseau principal, le 1er janvier. S’ouvre avec les mêmes mots :",
+ "GIFT_ERR_EARLY": "Toutes les conditions ne sont pas encore remplies",
+ "GIFT_ERR_FULL": "Toutes les places sont prises",
+ "GIFT_ERR_MANY": "Trop d’inscriptions depuis cette connexion",
+ "GIFT_ERR_USED": "Ce portefeuille est déjà sur la liste"
 }

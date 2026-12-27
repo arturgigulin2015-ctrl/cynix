@@ -454,5 +454,20 @@
  "WEB_BLOCKS": "Przeglądarka bloków",
  "WEB_SMALL_SUMS": "Portfel w przeglądarce jest wygodny przy małych kwotach. Większe są bezpieczniejsze w aplikacji Cynix.",
  "WEB_ONLINE": "Połączono z siecią",
- "WEB_OFFLINE": "Brak połączenia z siecią"
+ "WEB_OFFLINE": "Brak połączenia z siecią",
+ "GIFT_TITLE": "Prezent na start: {0} NXC",
+ "GIFT_TEXT": "Znajdź {0} blok i zrób {1} przelewów do innych portfeli w sieci testowej do {2}. Pierwszy wykopany blok sieci głównej utworzy dla Ciebie {3} NXC.",
+ "GIFT_BLOCKS": "Znalezione bloki: {0} z {1}",
+ "GIFT_SENDS": "Wykonane przelewy: {0} z {1}",
+ "GIFT_HINT": "Nagrodę można wydać po kolejnych 10 blokach. Wyślij małą kwotę do innego portfela: znajomego lub swojego drugiego.",
+ "GIFT_PLACES": "Zajęte miejsca: {0} z {1}",
+ "GIFT_MINE": "Zacznij kopać",
+ "GIFT_CREATE": "Utwórz główny portfel",
+ "GIFT_CREATE_TEXT": "Otwiera się tymi samymi 12 słowami co ten, ale ma własny adres. Zachowaj słowa: bez nich prezent przepadnie. Jeden portfel, jedno miejsce.",
+ "GIFT_DONE": "Jesteś na liście",
+ "GIFT_DONE_TEXT": "{0} NXC pojawi się tutaj z pierwszym wykopanym blokiem sieci głównej, 1 stycznia. Otwiera się tymi samymi słowami:",
+ "GIFT_ERR_EARLY": "Nie wszystkie warunki są spełnione",
+ "GIFT_ERR_FULL": "Wszystkie miejsca są zajęte",
+ "GIFT_ERR_MANY": "Zbyt wiele zgłoszeń z tego połączenia",
+ "GIFT_ERR_USED": "Ten portfel jest już na liście"
 }

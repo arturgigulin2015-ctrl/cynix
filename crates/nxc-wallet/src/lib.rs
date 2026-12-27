@@ -7,6 +7,7 @@
 
 pub mod app_mode;
 pub mod keystore;
+pub mod gift;
 pub mod multi;
 pub mod registry;
 pub mod sync;

@@ -37,6 +37,7 @@ pub const COMMANDS: &[&str] = &[
     "sync_start <номер устройства> [секунд] — согласиться и синхронизироваться (нужно согласие на обоих)",
     "sync_items — что пришло с другого устройства",
     "sync_import <номер> <пароль> — добавить пришедший кошелёк (пароль от него)",
+    "gift_claim — заявка на подарок к запуску: адрес основной сети от этих же слов и подпись (J-153)",
     "mature_now — забрать созревающие награды сейчас (J-097; сейчас выключено — J-098)",
     "market — предложения и сделки рынка (SPEC 4.5)",
     "offer_open sell|buy <сумма> [текст] — открыть предложение: сумма и залог замораживаются",
@@ -76,6 +77,8 @@ pub struct App {
     received: Vec<(String, Vec<u8>)>,
     /// Ключ чата сделок — из слов открытого кошелька (J-084).
     chat: Option<x25519_dalek::StaticSecret>,
+    /// Открытый ключ этих же слов в основной сети — для записи на подарок (J-153).
+    main_public: Option<[u8; 32]>,
     /// Переписка по сделкам: номер → сообщения по времени.
     chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
     /// Фоновая отметка «я в сети» для своих предложений (J-091); `true` — остановить.
@@ -216,6 +219,7 @@ impl App {
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
@@ -231,6 +235,7 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
@@ -256,6 +261,7 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
+                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
@@ -264,6 +270,7 @@ impl App {
                 self.wallet = None;
                 self.sync = None;
                 self.chat = None;
+                self.main_public = None;
                 self.chats.clear();
                 if let Some(stop) = self.presence.take() {
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -406,6 +413,10 @@ impl App {
             "multi_create" | "multi_list" | "multi_remove" | "multi_fee" | "multi_pay" | "multi_sign" => self.multi(r)?,
             "vault_create" | "vault_info" | "vault_join" | "vault_accept" | "vault_kick" => self.vault(r)?,
             "locks" | "lock_create" | "lock_claim" | "lock_secret" => self.lock(r)?,
+            "gift_claim" => {
+                let (w, main) = (self.wallet()?, self.main_public.ok_or_else(|| Reply::err("locked", "кошелёк заблокирован — нужна команда unlock"))?);
+                Reply::ok().str("main", &nxc_crypto::wallet_keys::address(&main).to_uppercase()).str("claim", &nxc_wallet::gift::claim(w.keypair(), &main))
+            }
             "mature_now" => self.mature_now()?,
             // Для своего узла (J-120): лаунчер/окно передают это узлу командой `node_key`, по каналу
             // между своими программами; человеку не показывается.
@@ -1266,7 +1277,7 @@ impl App {
 
 impl App {
     pub fn new(p: Params, file: String, node: Option<String>, socks: Option<String>, list: std::path::PathBuf) -> Self {
-        Self { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None }
+        Self { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, main_public: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None }
     }
 }
 

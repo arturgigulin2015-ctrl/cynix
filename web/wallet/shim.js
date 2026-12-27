@@ -41,6 +41,13 @@
       return JSON.stringify({ ...JSON.parse(await run('open', net, open)), path: open });
     },
     wallet_remember: () => localStorage.setItem(own + 'last', open),
+    // Подарок к запуску (J-153): те же слова в основной сети. Там кошелёк ждёт под своим именем файла,
+    // а сайт сам перейдёт в основную сеть, когда она появится в config.js.
+    gift_save: () => {
+      const name = open.replace(/\.nxcw$/, '') + '-main.nxcw';
+      localStorage.setItem(MAIN + 'file:' + name, localStorage.getItem(KEY + open));
+      localStorage.setItem(MAIN + 'last', name); localStorage.setItem('net', 'mainnet');
+    },
     file_get: ({ path }) => new Blob([unpack(localStorage.getItem(KEY + path))], { type: 'application/octet-stream' }),
     file_put: async ({ name, data }) => {
       const u = new Uint8Array(data);

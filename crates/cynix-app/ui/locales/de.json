@@ -454,5 +454,20 @@
  "WEB_BLOCKS": "Block-Explorer",
  "WEB_SMALL_SUMS": "Die Web-Wallet ist praktisch für kleine Beträge. Größere sind in der Cynix-App sicherer.",
  "WEB_ONLINE": "Mit dem Netzwerk verbunden",
- "WEB_OFFLINE": "Keine Verbindung zum Netzwerk"
+ "WEB_OFFLINE": "Keine Verbindung zum Netzwerk",
+ "GIFT_TITLE": "Startgeschenk: {0} NXC",
+ "GIFT_TEXT": "Finde bis {2} {0} Block im Testnetz und mache {1} Überweisungen an andere Wallets. Der erste geschürfte Block des Hauptnetzes erzeugt {3} NXC für dich.",
+ "GIFT_BLOCKS": "Gefundene Blöcke: {0} von {1}",
+ "GIFT_SENDS": "Überweisungen: {0} von {1}",
+ "GIFT_HINT": "Die Blockbelohnung kann nach 10 weiteren Blöcken ausgegeben werden. Sende einen kleinen Betrag an eine andere Wallet: die eines Freundes oder deine zweite.",
+ "GIFT_PLACES": "Vergebene Plätze: {0} von {1}",
+ "GIFT_MINE": "Mining starten",
+ "GIFT_CREATE": "Haupt-Wallet erstellen",
+ "GIFT_CREATE_TEXT": "Sie öffnet sich mit denselben 12 Wörtern wie diese Wallet, hat aber eine eigene Adresse. Bewahre die Wörter auf: Ohne sie ist das Geschenk verloren. Eine Wallet, ein Platz.",
+ "GIFT_DONE": "Du stehst auf der Liste",
+ "GIFT_DONE_TEXT": "{0} NXC erscheinen hier mit dem ersten geschürften Block des Hauptnetzes am 1. Januar. Öffnet sich mit denselben Wörtern:",
+ "GIFT_ERR_EARLY": "Noch nicht alle Bedingungen erfüllt",
+ "GIFT_ERR_FULL": "Alle Plätze sind vergeben",
+ "GIFT_ERR_MANY": "Zu viele Anmeldungen über diese Internetverbindung",
+ "GIFT_ERR_USED": "Diese Wallet steht schon auf der Liste"
 }

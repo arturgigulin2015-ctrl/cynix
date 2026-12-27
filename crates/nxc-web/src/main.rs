@@ -7,10 +7,12 @@
 //! `POST /rpc` — один кадр запроса, в ответе кадры узла. `GET /api/…` — блоки, переводы и адреса
 //! для сайта с блоками (`explorer.rs`). `--site` — раздавать и сами страницы
 //! (для проверки у себя; на настоящем сайте они лежат на GitHub).
+//! `--gifts файл` — запись на подарок к запуску (`gift.rs`), только для тестовой сети.
 //! `--behind-proxy` — перед шлюзом стоит HTTPS-посредник (Caddy): адрес человека брать из его
 //! заголовка `X-Forwarded-For`. Без посредника не включать: заголовок может написать кто угодно.
 
 mod explorer;
+mod gift;
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -51,6 +53,7 @@ struct Gate {
     site: HashMap<String, Vec<u8>>,
     behind_proxy: bool,
     explorer: explorer::Explorer,
+    gifts: Option<gift::Gifts>,
     free: Mutex<Vec<NodeConn>>,
     ips: Mutex<HashMap<IpAddr, (RateLimit, Instant)>>,
     started: Instant,
@@ -151,9 +154,20 @@ impl Gate {
                 let (code, out) = self.rpc(&body);
                 answer(&mut s, code, "application/octet-stream", &out, false)
             }
+            ("POST", "/api/gift") => {
+                let r = match &self.gifts {
+                    Some(g) => g.join(std::str::from_utf8(&body).unwrap_or(""), ip, |k| self.explorer.activity(k)),
+                    None => nxc_p2p::app::Reply::err("gift_closed", "акции нет"),
+                };
+                answer(&mut s, 200, mime("x.json"), r.line(None).as_bytes(), false)
+            }
             ("GET" | "HEAD", _) => {
                 let (name, query) = path.split_once('?').unwrap_or((&path, ""));
                 let name = name.trim_start_matches('/');
+                if let (Some(g), Some(who)) = (&self.gifts, name.strip_prefix("api/gift")) {
+                    let r = g.status(nxc_crypto::wallet_keys::parse_address(who.trim_start_matches('/')), |k| self.explorer.activity(k));
+                    return answer(&mut s, 200, mime("x.json"), r.line(None).as_bytes(), method == "HEAD");
+                }
                 if let Some(what) = name.strip_prefix("api/") {
                     let n = query.split_once('=').and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
                     let (code, out) = self.explorer.answer(what, n);
@@ -306,16 +320,20 @@ fn main() {
     if let Some(d) = get("--site") {
         load_site(d.as_ref(), "", &mut site).unwrap_or_else(|e| fail(format!("папка сайта {d}: {e}")));
     }
+    let gifts = get("--gifts").map(|f| gift::Gifts::open(f).unwrap_or_else(|e| fail(e)));
+    if gifts.is_some() && p.name != TESTNET.name {
+        fail("--gifts — только для тестовой сети".into());
+    }
     let listen = get("--listen").unwrap_or_else(|| "127.0.0.1:8080".into());
     let l = TcpListener::bind(&listen).unwrap_or_else(|e| fail(format!("{listen}: {e}")));
     println!("шлюз: http://{} → узел {node}", l.local_addr().map_or(listen, |a| a.to_string()));
-    run(l, Arc::new(Gate::new(p, node, site, args.iter().any(|a| a == "--behind-proxy"))));
+    run(l, Arc::new(Gate::new(p, node, site, args.iter().any(|a| a == "--behind-proxy"), gifts)));
 }
 
 impl Gate {
-    fn new(p: Params, node: String, site: HashMap<String, Vec<u8>>, behind_proxy: bool) -> Self {
+    fn new(p: Params, node: String, site: HashMap<String, Vec<u8>>, behind_proxy: bool, gifts: Option<gift::Gifts>) -> Self {
         let explorer = explorer::Explorer::new(p.clone(), node.clone());
-        Self { p, node, explorer, site, behind_proxy, free: Mutex::default(), ips: Mutex::default(), started: Instant::now(), pings: AtomicU64::new(1) }
+        Self { p, node, explorer, gifts, site, behind_proxy, free: Mutex::default(), ips: Mutex::default(), started: Instant::now(), pings: AtomicU64::new(1) }
     }
 }
 
@@ -389,7 +407,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let a = l.local_addr().unwrap();
         let site = HashMap::from([("index.html".to_string(), b"hi".to_vec())]);
-        std::thread::spawn(move || run(l, Arc::new(Gate::new(REGTEST.clone(), node_addr, site, true))));
+        std::thread::spawn(move || run(l, Arc::new(Gate::new(REGTEST.clone(), node_addr, site, true, None))));
 
         for _ in 0..3 {
             let (head, body) = http(a, &post(&Msg::GetOffers));

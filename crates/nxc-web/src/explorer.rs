@@ -34,6 +34,8 @@ struct Row {
     algo: u8,
     miner: Option<Hash>,
     reward: u64,
+    /// Кто отправил обычный перевод на чужой счёт — по записи на перевод (J-153).
+    senders: Vec<Hash>,
     txs: Vec<Hash>,
     size: u64,
 }
@@ -75,7 +77,12 @@ impl Index {
             Some(Tx::Coinbase { to, amount, .. }) => (Some(*to), *amount),
             _ => (None, 0),
         };
-        let row = Row { hash: b.hash(), time: b.header.timestamp, algo: b.header.algo, miner, reward, txs: b.txs.iter().map(Tx::id).collect(), size: b.size() };
+        let senders = b.txs.iter().filter_map(|t| match t {
+            Tx::Transfer(x) if x.from != x.to && x.as_vault().is_none() => Some(x.from),
+            _ => None,
+        });
+        let senders = senders.collect();
+        let row = Row { hash: b.hash(), time: b.header.timestamp, algo: b.header.algo, miner, reward, senders, txs: b.txs.iter().map(Tx::id).collect(), size: b.size() };
         self.blocks.insert(row.hash, h);
         self.txs.extend(row.txs.iter().map(|t| (*t, h)));
         self.rows.push_back(row);
@@ -308,6 +315,14 @@ impl Explorer {
                 (502, Reply::err("node_offline", "узел не ответил").line(None))
             }
         }
+    }
+
+    /// Сколько обычных блоков нашёл этот адрес и сколько сделал переводов на чужие счета (J-153).
+    pub fn activity(&self, who: &Hash) -> (u64, u64) {
+        let i = self.index.lock().expect("указатель");
+        let mined = i.rows.iter().filter(|r| r.algo != LIGHT_ALGO && r.miner == Some(*who)).count();
+        let sent = i.rows.iter().flat_map(|r| &r.senders).filter(|s| *s == who).count();
+        (mined as u64, sent as u64)
     }
 
     /// Коротко о сети: одного запроса хватает, чтобы понять, что она жива.

@@ -454,5 +454,20 @@
  "WEB_BLOCKS": "Explorador de bloques",
  "WEB_SMALL_SUMS": "La billetera web es cómoda para cantidades pequeñas. Las grandes están más seguras en la aplicación Cynix.",
  "WEB_ONLINE": "Conectado a la red",
- "WEB_OFFLINE": "Sin conexión con la red"
+ "WEB_OFFLINE": "Sin conexión con la red",
+ "GIFT_TITLE": "Regalo de lanzamiento: {0} NXC",
+ "GIFT_TEXT": "Encuentra {0} bloque y haz {1} transferencias a otras billeteras en la red de prueba antes del {2}. El primer bloque minado de la red principal creará {3} NXC para ti.",
+ "GIFT_BLOCKS": "Bloques encontrados: {0} de {1}",
+ "GIFT_SENDS": "Transferencias hechas: {0} de {1}",
+ "GIFT_HINT": "La recompensa se puede gastar después de 10 bloques más. Envía una cantidad pequeña a otra billetera: la de un amigo o tu segunda.",
+ "GIFT_PLACES": "Plazas ocupadas: {0} de {1}",
+ "GIFT_MINE": "Empezar a minar",
+ "GIFT_CREATE": "Crear billetera principal",
+ "GIFT_CREATE_TEXT": "Se abre con las mismas 12 palabras que esta, pero tiene su propia dirección. Guarda las palabras: sin ellas el regalo se pierde. Una billetera, una plaza.",
+ "GIFT_DONE": "Estás en la lista",
+ "GIFT_DONE_TEXT": "{0} NXC aparecerán aquí con el primer bloque minado de la red principal, el 1 de enero. Se abre con las mismas palabras:",
+ "GIFT_ERR_EARLY": "Aún no se cumplen todas las condiciones",
+ "GIFT_ERR_FULL": "Todas las plazas están ocupadas",
+ "GIFT_ERR_MANY": "Demasiadas solicitudes desde esta conexión",
+ "GIFT_ERR_USED": "Esta billetera ya está en la lista"
 }

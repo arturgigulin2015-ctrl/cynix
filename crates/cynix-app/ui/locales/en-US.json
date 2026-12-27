@@ -454,5 +454,20 @@
  "WEB_BLOCKS": "Block explorer",
  "WEB_SMALL_SUMS": "The web wallet is handy for small amounts. Larger ones are safer in the Cynix app.",
  "WEB_ONLINE": "Connected to the network",
- "WEB_OFFLINE": "No connection to the network"
+ "WEB_OFFLINE": "No connection to the network",
+ "GIFT_TITLE": "Launch gift: {0} NXC",
+ "GIFT_TEXT": "Find {0} block and make {1} transfers to other wallets in the test network before {2}. The first mined block of the main network will create {3} NXC for you.",
+ "GIFT_BLOCKS": "Blocks found: {0} of {1}",
+ "GIFT_SENDS": "Transfers made: {0} of {1}",
+ "GIFT_HINT": "The block reward can be spent after 10 more blocks. Send any small amount to another wallet: a friend’s or your second one.",
+ "GIFT_PLACES": "Places taken: {0} of {1}",
+ "GIFT_MINE": "Start mining",
+ "GIFT_CREATE": "Create main wallet",
+ "GIFT_CREATE_TEXT": "It opens with the same 12 words as this wallet, but has its own address. Keep the words: without them the gift is lost. One wallet, one place.",
+ "GIFT_DONE": "You are on the list",
+ "GIFT_DONE_TEXT": "{0} NXC will appear here with the first mined block of the main network, on January 1. It opens with the same words:",
+ "GIFT_ERR_EARLY": "Not all conditions are met yet",
+ "GIFT_ERR_FULL": "All places are taken",
+ "GIFT_ERR_MANY": "Too many entries from this internet connection",
+ "GIFT_ERR_USED": "This wallet is already on the list"
 }

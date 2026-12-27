@@ -598,9 +598,11 @@ function pageWallet() {
     <div class="hlbl">${t('BALANCE')}</div><div id="bal">${heroAmount()}</div>
     <div class="acts"><button class="pill" id="s">${ic('ne', 18)}${t('SEND')}</button><button class="pill" id="r">${ic('sw', 18)}${t('RECEIVE')}</button></div>
    </div>
+   ${WEB ? `<div id="gift">${giftCard()}</div>` : ''}
    <div class="card"><div class="ctitle"><b>${t('RECENT')}</b><span class="link" id="all">${t('ALL_ARROW')}</span></div><div id="recent">${historyRows(S.recent.slice(0, 10), false) || emptyHistory()}</div></div>`;
   $('s').onclick = () => go('send'); $('r').onclick = () => go('receive'); $('all').onclick = () => go('history');
   const ws = document.getElementById('wsave'); if (ws) ws.onclick = () => go('settings');
+  if (WEB) { bindGift(); loadWebMine().then(loadGift); }
   renderMini();
   loadRecent();
 }
@@ -1499,12 +1501,54 @@ async function loadWebMine() {
   if (!WEB?.mine) return;
   const r = await fetch(new URL('api/status', new URL(WEB.gateway || '.', location.href))).then(x => x.json()).catch(() => null);
   const was = webMine; if (r) webMine = r.ok === true && r.phone_mining === true;
+  if (was !== webMine && S.page === 'wallet') { const g = document.getElementById('gift'); if (g) { g.innerHTML = giftCard(); bindGift(); } }
   if (was !== webMine && (S.page === 'receive' || S.page === 'settings') && S.address) PAGES[S.page]();
 }
 const webMineCard = () => webMine ? `<div class="way" id="wmine"><div class="hic c-ac">${ic('pick', 18)}</div><div><b>${t('WAY_MINING')}</b><div class="mu sm">${t('WEB_MINE_HINT')}</div></div></div>` : '';
 function bindWebMine() {
   const el = document.getElementById('wmine');
-  if (el) el.onclick = () => window.open(new URL(WEB!.mine, location.href).href + `#${S.address.toUpperCase()}/${curLang}`, '_blank', 'noopener');
+  if (el) el.onclick = openWebMine;
+}
+const openWebMine = () => { window.open(new URL(WEB!.mine, location.href).href + `#${S.address.toUpperCase()}/${curLang}`, '_blank', 'noopener'); };
+/** Подарок к запуску (SPEC 3.8, J-153): условия и отметки даёт шлюз тестовой сети; у других шлюзов карточки нет. */
+let gift: J | null = null;
+const giftUrl = (rest = '') => new URL('api/gift' + rest, new URL(WEB!.gateway || '.', location.href)).href;
+async function loadGift() {
+  if (!WEB || isMain() || !S.address) return;
+  const who = S.address, r = await fetch(giftUrl('/' + who)).then(x => x.json()).catch(() => null);
+  if (who !== S.address || !r?.ok || !r.until) return;
+  const was = JSON.stringify(gift); gift = { ...r, who };
+  const el = document.getElementById('gift');
+  if (el && was !== JSON.stringify(gift)) { el.innerHTML = giftCard(); bindGift(); }
+}
+function giftCard(): string {
+  if (!gift || gift.who !== S.address) return '';
+  if (gift.main) return `<div class="card"><b class="ok">${t('GIFT_DONE')}</b><div class="mu sm" style="margin:6px 0">${t('GIFT_DONE_TEXT', gift.amount)}</div><div class="mono sm" style="word-break:break-all">${esc(gift.main)}</div></div>`;
+  if (!yes(gift.open)) return '';
+  const mined = gift.blocks >= gift.need_blocks, sent = gift.sends >= gift.need_sends, ready = mined && sent, until = new Date(gift.until * 1000).toLocaleString(lang(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  return `<div class="card"><b class="ac">${t('GIFT_TITLE', gift.amount)}</b><div class="mu sm" style="margin:6px 0">${t('GIFT_TEXT', gift.need_blocks, gift.need_sends, esc(until), gift.amount)}</div>
+    <div class="row"><span class="${mined ? 'ok' : ''}">${t('GIFT_BLOCKS', Math.min(gift.blocks, gift.need_blocks), gift.need_blocks)}</span><span class="mu sm">${t('GIFT_PLACES', gift.taken, gift.places)}</span></div>
+    <div class="row"><span class="${sent ? 'ok' : ''}">${t('GIFT_SENDS', Math.min(gift.sends, gift.need_sends), gift.need_sends)}</span></div>${mined && !sent ? `<div class="mu sm" style="margin:2px 0 10px">${t('GIFT_HINT')}</div>` : ''}
+    ${ready ? `<button class="btn" id="giftgo" style="width:100%">${t('GIFT_CREATE')}</button>` : mined ? `<button class="btn" id="giftsend" style="width:100%">${t('SEND')}</button>` : webMine ? `<button class="btn" id="giftmine" style="width:100%">${t('GIFT_MINE')}</button>` : ''}</div>`;
+}
+function bindGift() {
+  const m = document.getElementById('giftmine'), g = document.getElementById('giftgo');
+  if (m) m.onclick = openWebMine;
+  const s = document.getElementById('giftsend'); if (s) s.onclick = () => go('send');
+  if (g) g.onclick = () => {
+    modal(`<div class="h" style="margin-bottom:10px">${t('GIFT_CREATE')}</div><div class="mu">${t('GIFT_CREATE_TEXT')}</div><div class="err" id="gifterr"></div>
+     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="giftno">${t('CANCEL')}</button><button class="btn" id="giftyes">${t('GIFT_CREATE')}</button></div>`);
+    $('giftno').onclick = closeModal;
+    $('giftyes').onclick = async () => {
+      const b = $('giftyes') as HTMLButtonElement; b.disabled = true;
+      const c = await call('wallet', 'gift_claim');
+      const r = c.ok ? await fetch(giftUrl(), { method: 'post', body: c.claim }).then(x => x.json()).catch(() => ({ ok: false, error: 'node_offline' })) : c;
+      if (r.ok) { await invoke('gift_save'); closeModal(); await loadGift(); return; }
+      b.disabled = false;
+      const e: J = { gift_early: 'GIFT_ERR_EARLY', gift_full: 'GIFT_ERR_FULL', gift_closed: 'GIFT_ERR_FULL', gift_many: 'GIFT_ERR_MANY', gift_used: 'GIFT_ERR_USED' };
+      $('gifterr').textContent = e[r.error] ? t(e[r.error]) : walletErr(r);
+    };
+  };
 }
 function webSettings() {
   const dark = document.body.classList.contains('dark');
@@ -1576,7 +1620,7 @@ loadLang(localStorage.getItem('lang') || '').then(() => {
   if (MINI === 'node') return startMiniNode();
   if (IS_MINI) return startMini();
   renderNav(); start();
-  if (WEB) { loadWebMine(); window.setInterval(loadWebMine, 600000); }
+  if (WEB) { loadWebMine(); window.setInterval(loadWebMine, 600000); window.setInterval(loadGift, 60000); }
   // Вернулись из мини-окна — сразу свежие показатели.
   window.addEventListener('focus', () => { if (S.address && !S.sending) { poll(); if (S.page === 'mining') refreshMining(); } });
 });
