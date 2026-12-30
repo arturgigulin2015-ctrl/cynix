@@ -280,8 +280,8 @@ pub struct Params {
     /// без него начальный блок не вычислить и нельзя тайно накопить блоки заранее, даже зная дату (J-150).
     pub genesis_secret: [u8; 32],
     pub genesis_funds: &'static [([u8; 32], u64)],
-    /// Кому первый намайненный блок создаёт по `LAUNCH_GIFT` (SPEC 3.8, J-153). Вписывается в день запуска.
-    pub launch_gifts: &'static [[u8; 32]],
+    /// Кому и сколько создаёт первый намайненный блок: подарки и призы (SPEC 3.8, 3.9). Вписывается в день запуска.
+    pub launch_gifts: &'static [([u8; 32], u64)],
     /// Адреса узлов для первого подключения («host:port»), если пиры не заданы вручную.
     /// Временно — пока нет автоматического поиска узлов (J-055).
     pub seed_peers: &'static [&'static str],
@@ -306,6 +306,16 @@ pub const LAUNCH_GIFT_BLOCKS: u64 = 1;
 pub const LAUNCH_GIFT_SENDS: u64 = 5;
 pub const LAUNCH_GIFT_UNTIL: u64 = 1_798_797_600;
 pub const LAUNCH_GIFT_PER_IP: u64 = 3;
+
+/// Розыгрыш к запуску (SPEC 3.9, решение пользователя, J-158): призы за три места.
+pub const RAFFLE_PRIZES: [u64; 3] = [10_000 * COIN, 5_000 * COIN, 2_500 * COIN];
+/// Секторов на колесе не больше; если записалось больше — остаются самые крупные.
+pub const RAFFLE_MAX: usize = 100;
+/// Меньше этого в розыгрыш не записать: иначе мелочью заняли бы все сектора.
+pub const RAFFLE_MIN: u64 = COIN;
+/// Запись до 01.01.2027 08:00 UTC, замки открываются в момент запуска — 12:00 UTC.
+pub const RAFFLE_UNTIL: u64 = 1_798_790_400;
+pub const RAFFLE_UNLOCK: u64 = 1_798_804_800;
 
 /// Пробное голосование тестовых сетей: ничего не меняет, только показывает, что голосование работает (J-135).
 const TEST_VOTE: &[Deployment] = &[Deployment { name: "test-vote", bit: 0, start_height: 0, timeout_height: 262_800 }];
@@ -567,6 +577,8 @@ pub const TRIAL: Params = Params {
 /// Тестовая сеть — репетиция настоящей (J-143): правила те же, начата заново 24.12.2026 с датой старта.
 /// Отличия: своё имя и номер, короткие окна голосования, адреса фонда.
 pub const TESTNET: Params = Params {
+    // Список вписывают в основную сеть; унаследовать его нельзя — прежняя тестовая цепь стала бы неверной (J-158).
+    launch_gifts: &[],
     genesis_secret: [0; 32],
     name: "testnet",
     // 2 — прежняя тестовая сеть (до J-143): её узлы и переводы сюда не подходят.
@@ -598,6 +610,7 @@ pub const TESTNET: Params = Params {
 pub const REGTEST_POW_DIFFICULTY: u128 = 16;
 
 pub const REGTEST: Params = Params {
+    launch_gifts: &[],
     genesis_secret: [0; 32],
     name: "regtest",
     // Настоящий фонд — только в mainnet (J-146); здесь адрес без ключа.
@@ -668,7 +681,10 @@ mod tests {
     #[test]
     fn launch_gifts_are_unique_and_bounded() {
         let l = MAINNET.launch_gifts;
-        assert!(l.len() <= LAUNCH_GIFT_MAX && l.iter().enumerate().all(|(i, k)| !l[..i].contains(k)));
+        assert!(l.len() <= LAUNCH_GIFT_MAX + RAFFLE_PRIZES.len() && l.iter().enumerate().all(|(i, k)| l[..i].iter().all(|x| x.0 != k.0)));
+        let prizes = RAFFLE_PRIZES.iter().sum::<u64>();
+        assert!(l.iter().map(|x| x.1).sum::<u64>() <= 50_000 * COIN + prizes && l.iter().all(|x| x.1 > 0));
+        assert_eq!(prizes, 17_500 * COIN);
         assert!(TESTNET.launch_gifts.is_empty());
         assert_eq!(LAUNCH_GIFT * LAUNCH_GIFT_MAX as u64, 50_000 * COIN, "0.1% лимита монет");
     }

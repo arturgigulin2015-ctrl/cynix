@@ -33,11 +33,13 @@ pub const COMMANDS: &[&str] = &[
     "wallet_rename <номер> <имя>",
     "wallet_sync <номер> on|off — разрешить или запретить синхронизацию кошелька",
     "wallet_remove <номер> — убрать из списка (файл остаётся)",
+    "wallet_delete — удалить открытый кошелёк, если он ни разу не участвовал в сети (J-156)",
     "sync_find [секунд] — найти другие устройства с этим же кошельком",
     "sync_start <номер устройства> [секунд] — согласиться и синхронизироваться (нужно согласие на обоих)",
     "sync_items — что пришло с другого устройства",
     "sync_import <номер> <пароль> — добавить пришедший кошелёк (пароль от него)",
-    "gift_claim — заявка на подарок к запуску: адрес основной сети от этих же слов и подпись (J-153)",
+    "raffle [сумма адрес-основной-сети] — запереть монеты для розыгрыша; без аргументов — сколько уже записано (SPEC 3.9)",
+    "gift_new 12|24 <пароль> — новый кошелёк основной сети для подарка к запуску: слова, адрес, файл и заявка, подписанная открытым кошельком (J-156)",
     "mature_now — забрать созревающие награды сейчас (J-097; сейчас выключено — J-098)",
     "market — предложения и сделки рынка (SPEC 4.5)",
     "offer_open sell|buy <сумма> [текст] — открыть предложение: сумма и залог замораживаются",
@@ -77,8 +79,6 @@ pub struct App {
     received: Vec<(String, Vec<u8>)>,
     /// Ключ чата сделок — из слов открытого кошелька (J-084).
     chat: Option<x25519_dalek::StaticSecret>,
-    /// Открытый ключ этих же слов в основной сети — для записи на подарок (J-153).
-    main_public: Option<[u8; 32]>,
     /// Переписка по сделкам: номер → сообщения по времени.
     chats: std::collections::HashMap<[u8; 32], Vec<Message>>,
     /// Фоновая отметка «я в сети» для своих предложений (J-091); `true` — остановить.
@@ -178,16 +178,21 @@ impl App {
         self.wallet.as_ref().ok_or_else(|| Reply::err("locked", "кошелёк заблокирован — нужна команда unlock"))
     }
 
-    fn save(&mut self, words: &str, password: &str) -> Result<Wallet, Reply> {
+    /// Слова под паролем (или под любым из двух, если задан `password2`) — содержимое файла кошелька.
+    fn seal(&mut self, words: &str, password: &str) -> Result<Vec<u8>, Reply> {
         if password.chars().count() < 8 || self.second_password.as_ref().is_some_and(|p| p.chars().count() < 8) {
             return Err(Reply::err("weak_password", "пароль короче 8 символов"));
         }
-        let w = Wallet::from_words(&self.p, words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("слова не подходят: {e:?}")))?;
         // Второй пароль задан командой `password2` — файл откроет любой из двух (NXCW3, J-115).
-        let bytes = match self.second_password.take() {
+        Ok(match self.second_password.take() {
             Some(second) => keystore::encrypt_either(words, password, &second),
             None => keystore::encrypt(words, password),
-        };
+        })
+    }
+
+    fn save(&mut self, words: &str, password: &str) -> Result<Wallet, Reply> {
+        let w = Wallet::from_words(&self.p, words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("слова не подходят: {e:?}")))?;
+        let bytes = self.seal(words, password)?;
         sys::create_new(std::path::Path::new(&self.file), &bytes).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 return Reply::err("file_exists", &format!("файл {} уже есть", self.file));
@@ -219,7 +224,6 @@ impl App {
                 let reply = Reply::ok().str("words", &words).str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
-                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
@@ -235,7 +239,6 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
-                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
@@ -261,20 +264,12 @@ impl App {
                 let reply = Reply::ok().str("address", &addr_of(&w));
                 self.sync = Some(nxc_wallet::sync::keys(&words));
                 self.chat = Some(nxc_wallet::chat::secret(&words));
-                self.main_public = nxc_wallet::gift::main_public(&words);
                 self.start_presence(&w);
                 self.wallet = Some(w);
                 reply
             }
             "lock" => {
-                self.wallet = None;
-                self.sync = None;
-                self.chat = None;
-                self.main_public = None;
-                self.chats.clear();
-                if let Some(stop) = self.presence.take() {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                self.close();
                 Reply::ok()
             }
             "address" => Reply::ok().str("address", &addr_of(self.wallet()?)),
@@ -406,17 +401,26 @@ impl App {
                     Err(why) => return Err(Reply::err("rejected", &format!("узел не принял: {why}"))),
                 }
             }
-            "wallets" | "wallet_add" | "wallet_rename" | "wallet_sync" | "wallet_remove" => self.wallets(r)?,
+            "wallets" | "wallet_add" | "wallet_rename" | "wallet_sync" | "wallet_remove" | "wallet_delete" => self.wallets(r)?,
             "sync_find" | "sync_start" | "sync_items" | "sync_import" => self.device_sync(r)?,
             "market" | "offer_open" | "offer_cancel" | "offer_take" | "deal_done" => self.market(r)?,
             "chat_send" | "chat_read" => self.chat(r)?,
             "multi_create" | "multi_list" | "multi_remove" | "multi_fee" | "multi_pay" | "multi_sign" => self.multi(r)?,
             "vault_create" | "vault_info" | "vault_join" | "vault_accept" | "vault_kick" => self.vault(r)?,
             "locks" | "lock_create" | "lock_claim" | "lock_secret" => self.lock(r)?,
-            "gift_claim" => {
-                let (w, main) = (self.wallet()?, self.main_public.ok_or_else(|| Reply::err("locked", "кошелёк заблокирован — нужна команда unlock"))?);
-                Reply::ok().str("main", &nxc_crypto::wallet_keys::address(&main).to_uppercase()).str("claim", &nxc_wallet::gift::claim(w.keypair(), &main))
+            // Слова новые (J-156): тестовые человек мог показать кому угодно. Файл сохраняет страница — он для другой сети.
+            "gift_new" => {
+                self.wallet()?;
+                let words = if r.arg(0) == Some("24") { nxc_crypto::wallet_keys::new_mnemonic_24() } else { new_mnemonic() };
+                let file = self.seal(&words, &r.rest(1))?;
+                let main = Wallet::from_words(&nxc_consensus::params::MAINNET, &words, "", 0, 0).map_err(|e| Reply::err("bad_words", &format!("{e:?}")))?;
+                Reply::ok()
+                    .str("words", &words)
+                    .str("address", &addr_of(&main))
+                    .str("file", &file.iter().map(|b| format!("{b:02x}")).collect::<String>())
+                    .str("claim", &nxc_wallet::gift::claim(self.wallet()?.keypair(), &main.public))
             }
+            "raffle" => self.raffle(r)?,
             "mature_now" => self.mature_now()?,
             // Для своего узла (J-120): лаунчер/окно передают это узлу командой `node_key`, по каналу
             // между своими программами; человеку не показывается.
@@ -427,6 +431,31 @@ impl App {
 }
 
 impl App {
+    fn close(&mut self) {
+        self.wallet = None;
+        self.sync = None;
+        self.chat = None;
+        self.chats.clear();
+        if let Some(stop) = self.presence.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Был ли открытый кошелёк хоть в одной операции. До запуска сети их быть не может.
+    fn used(&self) -> Result<bool, Reply> {
+        if !self.p.launched(now_secs()) {
+            return Ok(false);
+        }
+        let (key, off) = (self.wallet()?.public, |e: std::io::Error| Reply::err("node_offline", &e.to_string()));
+        let mut n = self.node()?;
+        let a = n.account(&key, 0).map_err(off)?;
+        // Узел без блоков просто ещё не знает о кошельке (J-156).
+        if a.height == 0 {
+            return Err(Reply::err("node_offline", "узел ещё не загрузил цепь"));
+        }
+        Ok(a.nonce > 0 || a.balance > 0 || a.maturing > 0 || !n.history(&self.p, &key, 0, 1).map_err(off)?.is_empty() || !n.locks(&key).map_err(off)?.1.is_empty())
+    }
+
     fn wallets(&mut self, r: &Request) -> Result<Reply, Reply> {
         use nxc_wallet::registry;
         let io = |e: std::io::Error| Reply::err("io", &e.to_string());
@@ -452,6 +481,15 @@ impl App {
             "wallet_remove" => {
                 let i = pick(&list)?;
                 list.remove(i);
+            }
+            "wallet_delete" => {
+                let address = self.wallet()?.address.to_uppercase();
+                if self.used()? {
+                    return Err(Reply::err("wallet_used", "кошелёк уже участвовал в сети — удалить нельзя"));
+                }
+                sys::discard(std::path::Path::new(&self.file)).map_err(io)?;
+                list.retain(|e| e.address != address);
+                self.close();
             }
             _ => {}
         }
@@ -1061,6 +1099,41 @@ impl App {
         Ok((t, paid))
     }
 
+    /// Розыгрыш к запуску (SPEC 3.9): замок на адрес, ключа от которого нет ни у кого; вместо хеша секрета —
+    /// ключ основной сети. Забрать такой замок нельзя, монеты вернутся по сроку сами.
+    fn raffle(&self, r: &Request) -> Result<Reply, Reply> {
+        use nxc_consensus::params::{RAFFLE_MIN, RAFFLE_UNLOCK, RAFFLE_UNTIL, TESTNET};
+        let off = |e: std::io::Error| Reply::err("node_offline", &e.to_string());
+        if self.p.name == nxc_consensus::params::MAINNET.name {
+            return Err(Reply::err("raffle_closed", "розыгрыш идёт в тестовой сети"));
+        }
+        let me = self.wallet()?.public;
+        let mut n = self.node()?;
+        let (_, locks) = n.locks(&me).map_err(off)?;
+        let mine: Vec<_> = locks.into_iter().map(|(_, l)| l).filter(|l| l.owner == me && nxc_wallet::raffle::counts(l)).collect();
+        let main = mine.first().map(|l| l.hash);
+        if r.arg(0).is_none() {
+            let main = main.map(|k| nxc_crypto::wallet_keys::address(&k).to_uppercase()).unwrap_or_default();
+            return Ok(amount(Reply::ok(), "amount", mine.iter().map(|l| l.amount).sum()).str("main", &main));
+        }
+        if self.p.name == TESTNET.name && now_secs() >= RAFFLE_UNTIL {
+            return Err(Reply::err("raffle_closed", "запись закончилась"));
+        }
+        let sum = parse_amount(r.need(0, "сумма")?).ok_or_else(|| Reply::err("bad_amount", "сумма непонятна (пример: 1.5)"))?;
+        if sum < RAFFLE_MIN {
+            return Err(Reply::err("raffle_small", &format!("записать можно от {} NXC", format_atoms(RAFFLE_MIN))));
+        }
+        // Добавка — всегда к своему сектору: второй адрес у того же кошелька только запутал бы.
+        let hash = match main {
+            Some(k) => k,
+            None => parse_address(r.need(1, "адрес основной сети")?).filter(nxc_crypto::is_key).ok_or_else(|| Reply::err("bad_address", "адрес с ошибкой"))?,
+        };
+        let nonce = n.account(&me, 0).map_err(off)?.nonce;
+        let op = nxc_chain::NodeOp::LockCreate { to: nxc_wallet::raffle::key(), amount: sum, hash, until: RAFFLE_UNLOCK };
+        let (_, fee) = self.send_op(&mut n, nonce, op, |_| None)?;
+        Ok(amount(Reply::ok(), "fee", fee))
+    }
+
     /// Замок на монеты (SPEC 2.7).
     fn lock(&self, r: &Request) -> Result<Reply, Reply> {
         use nxc_chain::{NodeOp, Tx};
@@ -1277,7 +1350,7 @@ impl App {
 
 impl App {
     pub fn new(p: Params, file: String, node: Option<String>, socks: Option<String>, list: std::path::PathBuf) -> Self {
-        Self { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, main_public: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None }
+        Self { p, file, node, socks, wallet: None, list, sync: None, received: Vec::new(), chat: None, chats: std::collections::HashMap::new(), presence: None, last_maturing: None, first_password: None, second_password: None }
     }
 }
 
@@ -1286,4 +1359,35 @@ pub fn run(p: Params, file: String, node: Option<String>, socks: Option<String>,
     let mut app = App::new(p, file, node, socks, list);
     let stdin = std::io::stdin();
     serve("nxc-wallet", COMMANDS, stdin.lock(), std::io::stdout(), |r| Some(app.handle(r).unwrap_or_else(|e| e)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// J-156: у основного кошелька для подарка свои слова и файл; неиспользованный кошелёк удаляется, файл остаётся рядом.
+    #[test]
+    fn gift_wallet_is_new_and_unused_wallet_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("nxc-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, list) = (dir.join("a.nxcw"), dir.join("wallets.txt"));
+        // Основная сеть в открытом коде ещё не запущена: узел не нужен.
+        let mut a = App::new(nxc_consensus::params::MAINNET.clone(), file.display().to_string(), None, None, list.clone());
+        let mut run = |l: &str| a.handle(&Request::parse(l).unwrap()).unwrap_or_else(|e| e).line(None);
+        assert!(run("wallet_delete").contains("locked"));
+        let words = run("create password-1");
+        let gift = run("gift_new 12 password-2");
+        let get = |s: &str, k: &str| s.split(&format!("\"{k}\":\"")).nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert!(get(&words, "words") != get(&gift, "words") && get(&words, "address") != get(&gift, "address"));
+        let (_, main) = nxc_wallet::gift::check(&get(&gift, "claim")).unwrap();
+        assert_eq!(nxc_crypto::wallet_keys::address(&main).to_uppercase(), get(&gift, "address"));
+        let hex = get(&gift, "file");
+        let sealed: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+        assert_eq!(keystore::decrypt(&sealed, "password-2").unwrap(), get(&gift, "words"));
+        run("wallet_add Лишний");
+        assert!(run("wallet_delete").contains("\"ok\":true"));
+        assert!(!file.exists() && nxc_wallet::registry::load(&list).is_empty() && run("address").contains("locked"));
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("a.nxcw.deleted-")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -27,7 +27,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use nxc_consensus::Params;
 use nxc_consensus::algo::{Algo, AlgoError, check_algo, lwma_solvetime};
 use nxc_consensus::chainwork::{add_weight, block_weight, target_from_difficulty};
-use nxc_consensus::params::LAUNCH_GIFT;
 use nxc_consensus::emission::{block_reward, ceiling_fund_payment, epoch_reward, is_reward_epoch_start};
 use nxc_consensus::fee::{FeeSplit, required_fee, split_fees};
 use nxc_consensus::bond::node_bond;
@@ -1169,9 +1168,9 @@ impl Chain {
         // Первый намайненный блок создаёт подарки по списку сети (SPEC 3.8); тратить можно сразу.
         let mut gifts = 0;
         if height == 1 {
-            for to in self.p.launch_gifts {
-                self.credit(*to, LAUNCH_GIFT)?;
-                gifts += LAUNCH_GIFT;
+            for (to, amount) in self.p.launch_gifts {
+                self.credit(*to, *amount)?;
+                gifts += amount;
             }
         }
         g.circulating = (circ + r.minted() + gifts).checked_sub(f.burned).ok_or(BlockError::Overflow)?;

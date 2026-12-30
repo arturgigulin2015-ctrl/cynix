@@ -39,3 +39,4 @@ for d in "$W" "$B" "${MS[@]}"; do
 done
 [ -n "$GATE" ] || cp -r "$M" "$W/mine" # у себя всё раздаёт один шлюз
 du -sh "$W" "$B" "${MS[@]}"
+./scripts/clean_target.sh

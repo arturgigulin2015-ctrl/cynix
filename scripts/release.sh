@@ -43,3 +43,4 @@ for w in $WANT; do
 done
 (cd "$OUT" && find . -name '*.zip' | sort | xargs sha256sum > SHA256SUMS.txt)
 rm -rf "$TMP"; echo "готово: $OUT"
+./scripts/clean_target.sh

@@ -9,6 +9,7 @@ pub mod app_mode;
 pub mod keystore;
 pub mod gift;
 pub mod multi;
+pub mod raffle;
 pub mod registry;
 pub mod sync;
 pub mod sys;

@@ -13,5 +13,8 @@ nxc-chain = { path = "../nxc-chain" }
 nxc-crypto = { path = "../nxc-crypto" }
 nxc-wallet = { path = "../nxc-wallet" }
 
+[dev-dependencies]
+nxc-state = { path = "../nxc-state" }
+
 [lints]
 workspace = true

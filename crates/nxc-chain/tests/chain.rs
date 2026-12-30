@@ -1448,9 +1448,10 @@ fn genesis_secret_changes_genesis_hash() {
 /// ни нашёл; смена ветки не удваивает; узел без списка такой блок не принимает.
 #[test]
 fn first_block_pays_launch_gifts_once() {
-    use nxc_consensus::params::LAUNCH_GIFT;
+    use nxc_consensus::params::{LAUNCH_GIFT, RAFFLE_PRIZES};
+    let prize = LAUNCH_GIFT + RAFFLE_PRIZES[0];
     let (a, b) = (key(1), key(2));
-    let gifts: &'static [PublicKey] = Box::leak(vec![a.public(), b.public()].into_boxed_slice());
+    let gifts: &'static [(PublicKey, u64)] = Box::leak(vec![(a.public(), LAUNCH_GIFT), (b.public(), prize)].into_boxed_slice());
     let p = nxc_consensus::Params { launch_gifts: gifts, ..REGTEST };
     let (mut c, mut other, mut plain) = (Chain::new(p.clone(), T0), Chain::new(p, T0), new_chain());
     assert_eq!((c.state.globals.circulating, c.tip()), (0, plain.tip()), "в начальном блоке монет нет");
@@ -1458,18 +1459,18 @@ fn first_block_pays_launch_gifts_once() {
     let without = mine(&mut new_chain(), key(9).public(), 1);
     assert_eq!(plain.submit(one[0].clone(), one[0].header.timestamp), Err(BlockError::BadStateRoot));
     assert_eq!(c.submit(without[0].clone(), without[0].header.timestamp), Ok(Accepted::SideBranch), "та же высота — ветка в стороне");
-    for k in [&a, &b] {
-        assert_eq!(c.state.account(&k.public()).balance, LAUNCH_GIFT);
+    for (k, sum) in [(&a, LAUNCH_GIFT), (&b, prize)] {
+        assert_eq!(c.state.account(&k.public()).balance, sum, "у каждого своя сумма");
     }
     let base = mine(&mut plain, key(9).public(), 1);
     assert!(base[0].header.state_root != one[0].header.state_root);
-    assert_eq!(c.state.globals.circulating, plain.state.globals.circulating + 2 * LAUNCH_GIFT);
+    assert_eq!(c.state.globals.circulating, plain.state.globals.circulating + LAUNCH_GIFT + prize);
     // Подарок можно тратить сразу; больше ни один блок его не платит.
     let t = pay(&c, &a, [5; 32], nxc_consensus::COIN);
     c.add_tx(t).unwrap();
     mine(&mut c, key(9).public(), 1);
     assert_eq!(c.state.account(&[5; 32]).balance, nxc_consensus::COIN);
-    assert_eq!(c.state.account(&b.public()).balance, LAUNCH_GIFT);
+    assert_eq!(c.state.account(&b.public()).balance, prize);
     // Чужая ветка длиннее: подарки те же, не двойные.
     let longer = mine(&mut other, key(8).public(), 4);
     feed(&mut c, &longer);

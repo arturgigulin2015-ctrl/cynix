@@ -15,6 +15,12 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 float_arithmetic = "deny"
 
+# Проверочные сборки разрастались до 35 ГБ: не храним промежуточные заготовки, а для отладчика —
+# только номера строк. На готовые программы (release) не влияет.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
 # Криптобиблиотеки в отладочной сборке иначе в десятки раз медленнее: тесты цепи шли ~1 мин.
 [profile.dev.package."*"]
 opt-level = 3

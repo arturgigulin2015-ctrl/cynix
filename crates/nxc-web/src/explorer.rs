@@ -238,6 +238,11 @@ impl Explorer {
         Ok(v)
     }
 
+    /// Замки, где этот ключ — хозяин или получатель.
+    pub fn locks(&self, key: &Hash) -> io::Result<nxc_wallet::ChainLocks> {
+        self.with_node(|n| n.locks(key))
+    }
+
     /// Следить за цепью; не возвращается.
     pub fn follow(&self) {
         let mut said = false;

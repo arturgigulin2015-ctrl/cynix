@@ -23,7 +23,7 @@
   w.onmessage = ({ data: m }) => {
     if (m.write) {
       // Приходит раньше ответа на команду, поэтому ошибка записи успевает попасть в ответ.
-      try { localStorage.setItem(KEY + m.write, pack(m.data)); } catch (e) { broken = 'браузер не сохранил файл: ' + e.message; }
+      try { if (m.data) localStorage.setItem(KEY + m.write, pack(m.data)); else localStorage.removeItem(KEY + m.write); } catch (e) { broken = 'браузер не сохранил файл: ' + e.message; }
       return;
     }
     const done = wait.get(m.id); wait.delete(m.id);
@@ -45,14 +45,17 @@
       return JSON.stringify({ ...JSON.parse(await run('open', net, open)), path: open });
     },
     wallet_remember: () => localStorage.setItem(own + 'last', open),
-    // Подарок к запуску (J-153): те же слова в основной сети. Там кошелёк ждёт под своим именем файла,
-    // а сайт после запуска сам начнёт с основной сети (выше, `net`).
-    gift_save: ({ title, address }) => {
-      const name = open.replace(/\.nxcw$/, '') + '-main.nxcw', list = MAIN + 'file:wallets.txt';
+    // Подарок к запуску (J-153): новый кошелёк основной сети со своим файлом (J-156).
+    // Сайт после запуска сам начнёт с основной сети (выше, `net`).
+    gift_save: ({ title, address, file, data }) => {
+      let name = file;
+      for (let n = 2; localStorage.getItem(MAIN + 'file:' + name) !== null; n++) name = file.replace(/\.nxcw$/, `-${n}.nxcw`);
+      const list = MAIN + 'file:wallets.txt';
       const was = localStorage.getItem(list), text = was ? new TextDecoder().decode(unpack(was)) : '';
-      if (!text.includes(address)) localStorage.setItem(list, pack(new TextEncoder().encode(`${text}${title}\t${address}\t1\t${name}\n`)));
-      localStorage.setItem(MAIN + 'file:' + name, localStorage.getItem(KEY + open));
+      localStorage.setItem(MAIN + 'file:' + name, pack(Uint8Array.from(data.match(/../g), h => parseInt(h, 16))));
+      localStorage.setItem(list, pack(new TextEncoder().encode(`${text}${title}\t${address}\t1\t${name}\n`)));
       localStorage.setItem(MAIN + 'last', name);
+      return name;
     },
     // Кошельки другой сети — чтобы они были видны в том же списке (J-154). Строки — как в `registry.rs`.
     other_wallets: () => {
@@ -61,7 +64,7 @@
       return new TextDecoder().decode(unpack(raw)).split('\n').map(l => l.split('\t')).filter(f => f.length >= 4).map(([name, address, , path]) => ({ name, address, path, net: other }));
     },
     open_other: ({ net, path }) => { localStorage.setItem((net === 'mainnet' ? MAIN : '') + 'last', path); localStorage.setItem('net', net); location.reload(); },
-    file_get: ({ path }) => new Blob([unpack(localStorage.getItem(KEY + path))], { type: 'application/octet-stream' }),
+    file_get: ({ path, main }) => new Blob([unpack(localStorage.getItem((main ? MAIN + 'file:' : KEY) + path))], { type: 'application/octet-stream' }),
     file_put: async ({ name, data }) => {
       const u = new Uint8Array(data);
       if (u.length > 4096 || await run('is_wallet_file', u) !== true) return { ok: false };

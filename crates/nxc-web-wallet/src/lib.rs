@@ -21,6 +21,8 @@ extern "C" {
     fn read(path: &str) -> Option<Vec<u8>>;
     #[wasm_bindgen(js_namespace = host)]
     fn write(path: &str, data: &[u8]);
+    #[wasm_bindgen(js_namespace = host)]
+    fn remove(path: &str);
     #[wasm_bindgen(js_namespace = host, catch)]
     fn rpc(frames: &[u8]) -> Result<Vec<u8>, JsValue>;
 }
@@ -40,6 +42,9 @@ impl Host for Page {
     fn write(&self, path: &str, data: &[u8]) -> Result<(), String> {
         write(path, data);
         Ok(())
+    }
+    fn remove(&self, path: &str) {
+        remove(path);
     }
     fn rpc(&self, frames: &[u8]) -> Result<Vec<u8>, String> {
         rpc(frames).map_err(|e| e.as_string().unwrap_or_else(|| "нет связи".into()))

@@ -13,6 +13,7 @@ self.host = {
   },
   read: path => files[path],
   write: (path, data) => { files[path] = data.slice(); postMessage({ write: path, data: files[path] }); },
+  remove: path => { delete files[path]; postMessage({ write: path, data: null }); },
   rpc: frames => {
     const x = new XMLHttpRequest();
     x.open('POST', url, false); x.responseType = 'arraybuffer';

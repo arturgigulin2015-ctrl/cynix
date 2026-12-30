@@ -14,6 +14,7 @@ pub trait Host: Send + Sync {
     fn sleep_ms(&self, ms: u64);
     fn read(&self, path: &str) -> Option<Vec<u8>>;
     fn write(&self, path: &str, data: &[u8]) -> Result<(), String>;
+    fn remove(&self, path: &str);
     /// Отдать кадры узлу через шлюз и получить кадры ответа.
     fn rpc(&self, frames: &[u8]) -> Result<Vec<u8>, String>;
 }
@@ -86,6 +87,18 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, data)?;
     std::fs::rename(tmp, path)
+}
+
+/// Убрать файл кошелька. На диске он только переименовывается: тем же файлом может пользоваться кошелёк
+/// другой сети, и ошибку можно исправить (J-156).
+pub fn discard(path: &Path) -> io::Result<()> {
+    if let Some(h) = host() {
+        h.remove(&path.to_string_lossy());
+        return Ok(());
+    }
+    let mut to = path.as_os_str().to_owned();
+    to.push(format!(".deleted-{}", now_secs()));
+    std::fs::rename(path, to)
 }
 
 /// Новый файл только для хозяина; существующий не трогает.

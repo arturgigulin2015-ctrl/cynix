@@ -190,7 +190,7 @@ function addEyes(root) {
 }
 function walletErr(r) {
     const m = { bad_password: 'ERR_BAD_PASSWORD', weak_password: 'ERR_WEAK_PASSWORD', file_exists: 'ERR_FILE_EXISTS',
-        bad_words: 'ERR_BAD_WORDS', no_file: 'ERR_NO_FILE', node_offline: 'ERR_NODE_OFFLINE' };
+        bad_words: 'ERR_BAD_WORDS', no_file: 'ERR_NO_FILE', node_offline: 'ERR_NODE_OFFLINE', wallet_used: 'ERR_WALLET_USED' };
     return r.error === 'not_launched' ? launchNote() : m[r.error] ? t(m[r.error]) : why(r);
 }
 /** Кошельки другой сети в общем списке (только сайт, J-154): щелчок переключает сеть и открывает кошелёк. */
@@ -325,7 +325,7 @@ function showList() {
    <div class="wr" id="file"><span class="ac">▤</span>${t('OPEN_FILE')}</div>`, showList);
     document.querySelectorAll('#box .wr[data-i]').forEach(el => el.onclick = () => openPath(S.wallets[Number(el.dataset.i)].path));
     bindOthers();
-    $('new').onclick = showCreate;
+    $('new').onclick = () => showCreate();
     $('rest').onclick = () => showRestore();
     $('file').onclick = WEB ? webPickFile : showFile;
 }
@@ -353,7 +353,7 @@ function fileName(name) {
     const base = name.trim().toLowerCase().replace(/[^a-zа-яё0-9_-]+/gi, '-').replace(/^-+|-+$/g, '');
     return `${base || 'wallet-' + Date.now().toString(36)}.nxcw`;
 }
-function newWalletForm(title, extra, button, onGo) {
+function newWalletForm(title, extra, button, onGo, back = showList) {
     lockBox(`<div style="font-weight:500;margin-bottom:12px">${title}</div>${extra}
    <input class="inp" id="name" placeholder="${t('NAME_PLACEHOLDER')}"><div style="height:8px"></div>
    <input class="inp" id="p1" type="password" placeholder="${t('PASSWORD_MIN8')}"><div style="height:8px"></div>
@@ -366,7 +366,7 @@ function newWalletForm(title, extra, button, onGo) {
    <div class="err" id="err"></div>
    <button class="btn" style="width:100%" id="go">${button}</button>
    <div style="margin-top:12px"><span class="lk" id="back">${t('BACK')}</span></div>`);
-    $('back').onclick = showList;
+    $('back').onclick = back;
     $('two').onchange = () => { $('twobox').style.display = $('two').checked ? '' : 'none'; };
     $('go').onclick = () => {
         const name = $('name').value.trim(), p1 = $('p1').value, p2 = $('p2').value;
@@ -425,27 +425,28 @@ async function prepareFile(name) {
     }
     return true;
 }
-function showCreate() {
+/** `gift` — из открытого тестового кошелька создаётся основной для подарка (J-156): свои слова, пароль и файл. */
+function showCreate(gift = false) {
     const choose = `<div class="tabs seg" id="wcount"><span class="on" data-n="12">${t('WORDS_12')}</span><span data-n="24">${t('WORDS_24')}</span></div>
     <div class="mu sm" style="margin:6px 0 10px">${t('WORDS_COUNT_HINT')}</div>`;
-    newWalletForm(t('NEW_WALLET'), choose, t('CREATE'), async (name, pass) => {
+    newWalletForm(t(gift ? 'GIFT_CREATE' : 'NEW_WALLET'), (gift ? `<div class="mu sm" style="margin-bottom:10px">${t(gift === 'raffle' ? 'RF_NEED_MAIN' : 'GIFT_CREATE_TEXT')}</div>` : '') + choose, t('CREATE'), async (name, pass) => {
         $('go').disabled = true;
-        if (!await prepareFile(name) || !await sendSecond()) {
+        if (!gift && !await prepareFile(name) || !await sendSecond()) {
             $('go').disabled = false;
             return;
         }
         const n24 = document.querySelector('#wcount .on')?.getAttribute('data-n') === '24';
-        const r = await call('wallet', `${n24 ? 'create24' : 'create'} ${pass}`);
+        const r = await call('wallet', gift ? `gift_new ${n24 ? 24 : 12} ${pass}` : `${n24 ? 'create24' : 'create'} ${pass}`);
         if (!r.ok) {
             $('err').textContent = walletErr(r);
             $('go').disabled = false;
             return;
         }
-        showWords(String(r.words).split(' '), name, r.address);
-    });
+        showWords(String(r.words).split(' '), () => gift ? giftSaved(r, name, gift === 'raffle') : entered(r.address, true, name));
+    }, gift ? unlockScreen : showList);
     document.querySelectorAll('#wcount span').forEach(el => el.onclick = () => document.querySelectorAll('#wcount span').forEach(x => x.classList.toggle('on', x === el)));
 }
-function showWords(words, name, address) {
+function showWords(words, done) {
     lockBox(`<div style="font-weight:500"><span class="ac">⚠</span> ${t('WRITE_WORDS', words.length)}</div>
    <div class="mu sm" style="margin-top:4px">${t('WORDS_WARNING')}</div>
    <div class="words">${words.map((w, i) => `<div><b>${i + 1}</b>${esc(w)}</div>`).join('')}</div>
@@ -464,13 +465,13 @@ function showWords(words, name, address) {
                 return shake($('box'));
             }
             words.fill('');
-            entered(address, true, name);
+            done();
         };
         $('go').onclick = chk;
         $('w').onkeydown = e => { if (e.key === 'Enter')
             chk(); };
         $('w').focus();
-        $('back').onclick = () => showWords(words, name, address);
+        $('back').onclick = () => showWords(words, done);
     };
 }
 function showRestore() {
@@ -494,6 +495,8 @@ function showRestore() {
         entered(r.address, true, name);
     });
 }
+/** Убрать экран входа: под ним уже открытый кошелёк. */
+function unlockScreen() { document.body.classList.remove('locked'); $('lock').innerHTML = ''; }
 /** Вошли: запомнить кошелёк, добавить в список (если новый), убрать размытие. */
 async function entered(address, fresh, name = '') {
     vaults = [];
@@ -510,8 +513,7 @@ async function entered(address, fresh, name = '') {
     S.name = current()?.name || name || t('WALLET_DEFAULT_NAME');
     if (WEB && fresh)
         await webSaveStep();
-    document.body.classList.remove('locked');
-    $('lock').innerHTML = '';
+    unlockScreen();
     renderWho();
     go('wallet');
     poll();
@@ -532,11 +534,11 @@ const webFile = () => current()?.path || S.openPath;
 const savedKey = (WEB?.own ?? '') + 'saved:';
 const webSaved = () => localStorage.getItem(savedKey + webFile()) === '1';
 /** Отдать файл человеку: где браузер умеет — он сам выбирает папку. `started` — ушёл в загрузки, итог странице не виден. */
-async function webDownload() {
-    const blob = await invoke('file_get', { path: webFile() }), w = window;
+async function webDownload(main = '') {
+    const file = main || webFile(), blob = await invoke('file_get', { path: file, main: !!main }), w = window;
     if (w.showSaveFilePicker) {
         try {
-            const h = await w.showSaveFilePicker({ suggestedName: webFile() }), out = await h.createWritable();
+            const h = await w.showSaveFilePicker({ suggestedName: file }), out = await h.createWritable();
             await out.write(blob);
             await out.close();
             return 'saved';
@@ -548,21 +550,21 @@ async function webDownload() {
     }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = webFile();
+    a.download = file;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     return 'started';
 }
 /** Обязательный шаг после создания: без файла или слов очистка браузера стирает кошелёк. */
-function webSaveStep() {
+function webSaveStep(main = '') {
     return new Promise(done => {
         lockBox(`<div style="font-weight:500">${ic('shield', 18)} ${t('WEB_SAVE_TITLE')}</div>
      <div class="mu sm" style="margin:8px 0">${t('WEB_SAVE_TEXT')}</div>
      <div class="khint">${ic('info', 16)}<span>${t('WEB_CACHE_WARN')}</span></div>
      <button class="btn" style="width:100%;margin-top:8px" id="dl">${t('WEB_SAVE_FILE')}</button>
      <button class="gh" style="width:100%;margin-top:8px;justify-content:center" id="go" disabled>${t('WEB_SAVED_YES')}</button>`);
-        const ok = () => { localStorage.setItem(savedKey + webFile(), '1'); navigator.storage?.persist?.().catch(() => { }); done(); };
-        $('dl').onclick = async () => { const r = await webDownload(); if (r === 'saved')
+        const ok = () => { localStorage.setItem(main ? 'main:saved:' + main : savedKey + webFile(), '1'); navigator.storage?.persist?.().catch(() => { }); done(); };
+        $('dl').onclick = async () => { const r = await webDownload(main); if (r === 'saved')
             ok();
         else if (r === 'started')
             $('go').disabled = false; };
@@ -678,7 +680,9 @@ function editWallet() {
     <label class="epic" id="epic" title="${t('CHOOSE_PICTURE')}"></label><input type="file" id="efile" accept="image/*" hidden>
     <div style="display:flex;gap:6px"><button class="gh" id="echoose">${ic('image', 15)}${t('PICTURE')}</button>${pic ? `<button class="gh" id="eclear">${t('REMOVE')}</button>` : ''}</div></div>
    <div class="lbl">${t('NAME')}</div><input class="inp" id="ename" value="${esc(w.name)}" maxlength="40">
-   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="gh" id="ecancel">${t('CANCEL')}</button><button class="btn" id="esave">${t('SAVE')}</button></div>`);
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="gh" id="ecancel">${t('CANCEL')}</button><button class="btn" id="esave">${t('SAVE')}</button></div>
+   <div style="border-top:1px solid var(--line);margin:14px 0 10px"></div><span class="lk bad" id="edel">${t('WALLET_DELETE')}</span>`);
+    $('edel').onclick = askDelete;
     draw();
     const choose = () => $('efile').click();
     $('epic').onclick = choose;
@@ -712,6 +716,41 @@ function editWallet() {
         closeModal();
         go(S.page);
         toast(t('SAVED'));
+    };
+}
+/** Удалить можно только кошелёк без операций в сети и не записанный на подарок (J-156). */
+function askDelete() {
+    const address = S.address, file = webFile();
+    modal(`<div class="h" style="margin-bottom:10px">${t('WALLET_DELETE_ASK', esc(S.name))}</div><div class="mu">${t('WALLET_DELETE_HINT')}</div><div class="err" id="delerr"></div>
+   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="delno">${t('CANCEL')}</button><button class="btn" id="delyes">${t('WALLET_DELETE')}</button></div>`);
+    $('delno').onclick = closeModal;
+    $('delyes').onclick = async () => {
+        const b = $('delyes'), fail = (text) => { b.disabled = false; $('delerr').textContent = text; };
+        if (S.sending)
+            return toast(t('WAIT_TRANSFER'));
+        // Узел, который догоняет сеть, может ещё не знать об операциях.
+        if (S.node.syncing === true || S.node.syncing === 'true')
+            return fail(t('BAR_SYNCING'));
+        b.disabled = true;
+        if (WEB?.nets.testnet !== undefined) {
+            const g = await fetch(giftUrl('/' + address)).then(x => x.json()).catch(() => null);
+            // Шлюз без акции отвечает «не найдено» — это не помеха, а вот без связи не знаем.
+            if (!g)
+                return fail(t('ERR_NODE_OFFLINE'));
+            if (g.main)
+                return fail(t('ERR_WALLET_GIFT'));
+        }
+        const r = await call('wallet', 'wallet_delete');
+        if (!r.ok)
+            return fail(walletErr(r));
+        localStorage.removeItem('avatar:' + address);
+        localStorage.removeItem(savedKey + file);
+        S.balance = {};
+        S.address = '';
+        closeModal();
+        await loadWallets();
+        showList();
+        toast(t('WALLET_DELETED'));
     };
 }
 /** Картинка → квадрат `size`×`size` (обрезка по центру), чтобы хранить маленькой. */
@@ -769,7 +808,7 @@ function go(p) {
     (PAGES[p] || soon)();
 }
 // ---------- экраны ----------
-const PAGES = { node: pageNode, mining: pageMining, wallet: pageWallet, history: pageHistory, vault: pageVault, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings };
+const PAGES = { node: pageNode, mining: pageMining, wallet: pageWallet, history: pageHistory, vault: pageVault, receive: pageReceive, send: pageSend, info: pageInfo, settings: pageSettings, raffle: pageRaffle };
 function soon() { $('page').innerHTML = `<div class="card"><div class="h">${t('SOON')}</div><div class="mu" style="margin-top:6px">${t('SOON_TEXT')}</div></div>`; }
 /** «10000.00000000» → «10000.00»: лишние нули в конце строки не показываем (сама сумма не меняется). */
 /** Сумма как её дал кошелёк — все 8 знаков после точки (J-094). */
@@ -796,7 +835,7 @@ function pageWallet() {
     <div class="hlbl">${t('BALANCE')}</div><div id="bal">${heroAmount()}</div>
     <div class="acts"><button class="pill" id="s">${ic('ne', 18)}${t('SEND')}</button><button class="pill" id="r">${ic('sw', 18)}${t('RECEIVE')}</button></div>
    </div>
-   ${WEB ? `<div id="gift">${giftCard()}</div>` : ''}
+   ${WEB ? `<div id="gift">${giftCard()}</div><div id="rfcard">${raffleCard()}</div>` : ''}
    <div class="card"><div class="ctitle"><b>${t('RECENT')}</b><span class="link" id="all">${t('ALL_ARROW')}</span></div><div id="recent">${historyRows(S.recent.slice(0, 10), false) || emptyHistory()}</div></div>`;
     $('s').onclick = () => go('send');
     $('r').onclick = () => go('receive');
@@ -806,7 +845,9 @@ function pageWallet() {
         ws.onclick = () => go('settings');
     if (WEB) {
         bindGift();
+        bindRaffleCard();
         loadWebMine().then(loadGift);
+        loadRaffle();
     }
     renderMini();
     loadRecent();
@@ -2044,27 +2085,214 @@ function bindGift() {
     if (s)
         s.onclick = () => go('send');
     if (g)
-        g.onclick = () => {
-            modal(`<div class="h" style="margin-bottom:10px">${t('GIFT_CREATE')}</div><div class="mu">${t('GIFT_CREATE_TEXT')}</div><div class="err" id="gifterr"></div>
-     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="gh" id="giftno">${t('CANCEL')}</button><button class="btn" id="giftyes">${t('GIFT_CREATE')}</button></div>`);
-            $('giftno').onclick = closeModal;
-            $('giftyes').onclick = async () => {
-                const b = $('giftyes');
-                b.disabled = true;
-                const c = await call('wallet', 'gift_claim');
-                const r = c.ok ? await fetch(giftUrl(), { method: 'post', body: c.claim }).then(x => x.json()).catch(() => ({ ok: false, error: 'node_offline' })) : c;
-                if (r.ok) {
-                    await invoke('gift_save', { title: S.name, address: c.main });
-                    await loadWallets();
-                    closeModal();
-                    await loadGift();
-                    return;
-                }
-                b.disabled = false;
-                const e = { gift_early: 'GIFT_ERR_EARLY', gift_full: 'GIFT_ERR_FULL', gift_closed: 'GIFT_ERR_FULL', gift_many: 'GIFT_ERR_MANY', gift_used: 'GIFT_ERR_USED' };
-                $('gifterr').textContent = e[r.error] ? t(e[r.error]) : walletErr(r);
-            };
-        };
+        g.onclick = () => { if (S.sending)
+            return toast(t('WAIT_TRANSFER')); showCreate(true); };
+}
+/** Слова записаны: сохранить файл, затем записать адрес в список. Не вышло — кошелёк остаётся, заявку можно повторить. */
+async function giftSaved(c, name, raffleOnly = false) {
+    const path = await invoke('gift_save', { title: name || t('NET_MAIN'), address: c.address, file: fileName(name || 'main'), data: c.file });
+    await loadWallets();
+    await webSaveStep(path);
+    if (raffleOnly) {
+        unlockScreen();
+        return go('raffle');
+    }
+    const send = async () => {
+        lockBox(`<div class="mu">${t('GIFT_SENDING')}</div>`);
+        const r = await fetch(giftUrl(), { method: 'post', body: c.claim }).then(x => x.json()).catch(() => ({ ok: false, error: 'node_offline' }));
+        if (r.ok) {
+            unlockScreen();
+            await loadGift();
+            go('wallet');
+            return toast(t('GIFT_DONE'));
+        }
+        const e = { gift_early: 'GIFT_ERR_EARLY', gift_full: 'GIFT_ERR_FULL', gift_closed: 'GIFT_ERR_FULL', gift_many: 'GIFT_ERR_MANY', gift_used: 'GIFT_ERR_USED' };
+        lockBox(`<div class="bad">${e[r.error] ? t(e[r.error]) : walletErr(r)}</div><button class="btn" style="width:100%;margin-top:12px" id="go">${t('GIFT_RETRY')}</button>
+     <div style="margin-top:12px"><span class="lk" id="back">${t('BACK')}</span></div>`);
+        $('go').onclick = send;
+        $('back').onclick = unlockScreen;
+    };
+    await send();
+}
+// ---------- розыгрыш к запуску (SPEC 3.9, J-158) ----------
+let raffle = null, raffleMine = {}, spinning = 0;
+/** Цвет — от адреса, а не от номера: иначе с каждым новым участником сектора перекрашивались бы. */
+const sector = (main) => main === raffleMain() ? 'var(--ac)' : `hsl(${[...main].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 45% 42%)`;
+const raffleMain = () => isMain() ? S.address.toUpperCase() : String(raffleMine.main || '');
+const raffleSeen = () => !!raffle?.seed && localStorage.getItem('raffle_seen') === raffle.seed;
+const place = (n) => ['🥇', '🥈', '🥉'][n] || '';
+const when = (ts) => new Date(ts * 1000).toLocaleString(lang(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+async function loadRaffle() {
+    if (!WEB || !S.address)
+        return;
+    const who = S.address, r = await fetch(new URL('api/raffle', new URL(WEB.nets.testnet || '.', location.href))).then(x => x.json()).catch(() => null);
+    if (who !== S.address || !r?.ok || !r.seed_hash)
+        return;
+    const mine = isMain() ? {} : await call('wallet', 'raffle');
+    if (who !== S.address)
+        return;
+    // Хеш запоминаем при первой встрече: подмену сида вместе с хешем эта страница заметит.
+    if (!localStorage.getItem('raffle_hash'))
+        localStorage.setItem('raffle_hash', r.seed_hash);
+    const was = JSON.stringify([raffle, raffleMine]);
+    raffle = r;
+    if (isMain() || mine.ok)
+        raffleMine = mine;
+    if (was === JSON.stringify([raffle, raffleMine]) || spinning)
+        return;
+    const el = document.getElementById('rfcard');
+    if (el) {
+        el.innerHTML = raffleCard();
+        bindRaffleCard();
+    }
+    if (S.page === 'raffle')
+        pageRaffle();
+}
+function raffleCard() {
+    if (!raffle || (isMain() && !raffle.list.some((x) => x.main === raffleMain())))
+        return '';
+    const p = raffle.prizes, text = yes(raffle.done) ? t(raffleSeen() ? 'RF_WAIT' : 'RF_READY') : t('RF_TEXT', p[0], p[1], p[2]);
+    return `<div class="card"><b class="ac">${t('RF_TITLE')}</b><div class="mu sm" style="margin:6px 0">${text}</div>${yes(raffle.done) ? '' : `<div class="sm">${t('RF_PEOPLE', raffle.list.length, raffle.places)} · ${t('RF_UNTIL', esc(when(raffle.until)))}</div>`}
+    <button class="btn" id="rfopen" style="width:100%;margin-top:6px">${t(yes(raffle.done) && !raffleSeen() ? 'RF_WATCH' : 'RF_OPEN')}</button></div>`;
+}
+function bindRaffleCard() { const b = document.getElementById('rfopen'); if (b)
+    b.onclick = () => go('raffle'); }
+/** Колесо: `parts` — [номер, адрес, вес]; начало первого сектора — вверху, по часовой стрелке. */
+function wheel(parts) {
+    const total = parts.reduce((a, x) => a + x[2], 0), R = 150, at = (k, r) => `${(R + r * Math.sin(2 * Math.PI * k)).toFixed(2)} ${(R - r * Math.cos(2 * Math.PI * k)).toFixed(2)}`;
+    let from = 0, out = '';
+    for (const [, main, w] of parts) {
+        const k = w / total, to = from + k, c = sector(main), mid = (from + to) / 2;
+        if (k > 0.9999)
+            out += `<circle cx="${R}" cy="${R}" r="146" fill="${c}"/>`;
+        else if (k > 0)
+            out += `<path d="M${R} ${R}L${at(from, 146)}A146 146 0 ${k > .5 ? 1 : 0} 1 ${at(to, 146)}Z" fill="${c}" stroke="var(--card)" stroke-width="${parts.length > 40 ? .5 : 1.5}"/>`;
+        if (k > .045) {
+            const a = mid * 360 - 90, [x, y] = at(mid, 97).split(' ');
+            out += `<text x="${x}" y="${y}" fill="#fff" font-size="11" text-anchor="middle" dominant-baseline="middle" transform="rotate(${mid > .5 ? a + 180 : a} ${x} ${y})">${esc(short(main))}</text>`;
+        }
+        from = to;
+    }
+    return out;
+}
+const parts = (without = []) => raffle.list.map((x, i) => [i, x.main, Number(x.amount)]).filter((x) => !without.includes(x[0]));
+const bytes = (h) => Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
+const sha = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+/** Тот же расчёт, что `nxc-wallet/src/raffle.rs`: точка на колесе — первые 8 байт SHA-256(сид ‖ место). */
+async function raffleDraw(seed, list) {
+    const left = list.map((x, i) => ({ i, a: BigInt(x.amount) })), out = [];
+    for (let n = 1; n <= Math.min(3, list.length); n++) {
+        const h = await sha(Uint8Array.from([...bytes(seed), n]));
+        const point = h.slice(0, 8).reduce((a, b) => a << 8n | BigInt(b), 0n);
+        let at = point * left.reduce((a, x) => a + x.a, 0n) >> 64n, k = 0;
+        while (at >= left[k].a)
+            at -= left[k++].a;
+        out.push({ i: left.splice(k, 1)[0].i, at: Number(point) / 2 ** 64, turn: h[8] / 255 });
+    }
+    return out;
+}
+/** Кручение. Где остановиться — решил сид; положение зависит только от времени, поэтому у всех устройств оно одно. */
+async function spin() {
+    const me = ++spinning, g = () => document.getElementById('rfw'), alive = () => me === spinning && S.page === 'raffle' && !!g();
+    const frames = (ms, f) => new Promise(done => { const t0 = performance.now(); const step = (now) => { if (!alive())
+        return done(); const k = Math.min(1, Math.max(0, (now - t0) / ms)); f(k); if (k < 1)
+        requestAnimationFrame(step);
+    else
+        done(); }; requestAnimationFrame(step); });
+    const gone = [], won = await raffleDraw(raffle.seed, raffle.list);
+    $('rfres').innerHTML = '';
+    $('rfact').innerHTML = '';
+    for (const [n, w] of won.entries()) {
+        if (!alive())
+            break;
+        const el = g();
+        el.innerHTML = wheel(parts(gone));
+        const end = 360 * (6 + Math.round(3 * w.turn)) + 360 * (1 - w.at);
+        await frames(8000 + 3000 * w.turn, k => el.setAttribute('transform', `rotate(${end * (1 - (1 - k) ** 4)} 150 150)`));
+        if (!alive())
+            break;
+        $('rfres').innerHTML += raffleRow(n, w.i);
+        await frames(1500, () => { });
+        // Сектор победителя сжимается, остальные занимают его место.
+        if (n + 1 < won.length)
+            await frames(900, k => { el.innerHTML = wheel(parts(gone).map(x => x[0] === w.i ? [x[0], x[1], x[2] * (1 - k)] : x)); });
+        gone.push(w.i);
+    }
+    if (me !== spinning)
+        return;
+    const finished = alive() && gone.length === won.length;
+    spinning = 0;
+    if (finished) {
+        localStorage.setItem('raffle_seen', raffle.seed);
+        pageRaffle();
+    }
+}
+const raffleRow = (n, i) => { const m = raffle.list[i].main; return `<div class="row"><span>${place(n)} ${esc(short(m))}${m === raffleMain() ? ` <b class="ac">${t('RF_YOU')}</b>` : ''}</span><b>${raffle.prizes[n]} NXC</b></div>`; };
+async function raffleCheck() {
+    const w = await raffleDraw(raffle.seed, raffle.list), h = Array.from(await sha(bytes(raffle.seed)), b => b.toString(16).padStart(2, '0')).join('');
+    const ok = h === raffle.seed_hash && h === localStorage.getItem('raffle_hash') && JSON.stringify(w.map(x => x.i)) === JSON.stringify(raffle.won);
+    $('rfok').innerHTML = `<div class="${ok ? 'ok' : 'bad'}" style="margin-top:8px">${t(ok ? 'RF_CHECK_OK' : 'RF_CHECK_BAD')}</div><div class="mono sm mu" style="word-break:break-all;margin-top:4px">SHA-256(${esc(raffle.seed)}) = ${h}</div>`;
+}
+function pageRaffle() {
+    if (!raffle) {
+        $('page').innerHTML = `<div class="card mu">…</div>`;
+        loadRaffle();
+        return;
+    }
+    const r = raffle, p = r.prizes, done = yes(r.done), seen = raffleSeen(), main = raffleMain(), total = r.list.reduce((a, x) => a + Number(x.amount), 0);
+    const pct = (a) => (100 * a / total).toFixed(a / total < .1 ? 2 : 1), mine = r.list.find((x) => x.main === main), mains = others.filter(w => w.net === 'mainnet');
+    const typed = document.getElementById('rfsum')?.value || '', chosen = document.getElementById('rfmain')?.value;
+    const form = done || !yes(r.open) ? '' : isMain() ? '' : !raffleMine.main && !mains.length
+        ? `<div class="card"><div class="mu sm" style="margin-bottom:10px">${t('RF_NEED_MAIN')}</div><button class="btn" id="rfnew" style="width:100%">${t('GIFT_CREATE')}</button></div>`
+        : `<div class="card"><div class="lbl" style="margin-top:0">${t('RF_AMOUNT')}</div><input class="inp" id="rfsum" inputmode="decimal" placeholder="${esc(r.min)}" value="${esc(typed)}">
+       <div class="lbl">${t('RF_PRIZE_TO')}</div>${raffleMine.main ? `<div class="mono sm" style="word-break:break-all">${esc(raffleMine.main)}</div>` : `<select class="inp" id="rfmain">${mains.map(w => `<option value="${esc(w.address)}"${w.address === chosen ? ' selected' : ''}>${esc(w.name || t('NO_NAME'))} · ${esc(short(w.address))}</option>`).join('')}</select>`}
+       <div class="err" id="rferr"></div><button class="btn" id="rfgo" style="width:100%">${t(raffleMine.main ? 'RF_ADD' : 'RF_JOIN')}</button></div>`;
+    const state = done ? (seen ? t('RF_WAIT') : t('RF_READY')) : yes(r.open) ? `${t('RF_TEXT', p[0], p[1], p[2])}<div style="margin-top:6px">${t('RF_UNTIL', esc(when(r.until)))}</div>` : t('RF_SOON');
+    $('page').innerHTML = `<div class="card"><div class="ctitle"><b>${t('RF_TITLE')}</b><span class="link" id="rfback">${t('BACK')}</span></div><div class="mu sm">${state}</div>
+     <div style="text-align:center;margin:12px 0"><svg viewBox="0 -12 300 312" style="width:min(100%,340px)"><g id="rfw">${r.list.length ? wheel(parts()) : '<circle cx="150" cy="150" r="146" fill="var(--line)"/>'}</g>
+       <circle cx="150" cy="150" r="148" fill="none" stroke="var(--ac)" stroke-width="4"/><circle cx="150" cy="150" r="42" fill="var(--card)" stroke="var(--ac)" stroke-width="3"/><text x="150" y="151" fill="var(--tx)" font-size="22" font-weight="600" text-anchor="middle" dominant-baseline="middle">${r.list.length}</text>
+       <path d="M150 20L140 -8L160 -8Z" fill="var(--tx)" stroke="var(--card)" stroke-width="2"/></svg></div>
+     <div id="rfres">${done && seen ? r.won.map((i, n) => raffleRow(n, i)).join('') : ''}</div>
+     ${mine ? `<div class="row"><span class="ac">${t('RF_MINE')}</span><b>${esc(mine.amount / 1e8)} NXC · ${pct(Number(mine.amount))}%</b></div>` : ''}
+     <div id="rfact">${done && r.list.length ? `<button class="${seen ? 'gh' : 'btn'}" id="rfspin" style="width:100%;margin-top:8px">${t(seen ? 'RF_AGAIN' : 'RF_WATCH')}</button>${seen ? `<button class="btn" id="rfcheck" style="width:100%;margin-top:8px">${t('RF_CHECK')}</button>` : ''}` : ''}</div><div id="rfok"></div></div>
+   ${form}
+   <div class="card"><b>${t('RF_PEOPLE', r.list.length, r.places)}</b>${r.list.length ? [...r.list.entries()].sort((a, b) => b[1].amount - a[1].amount).map(([, x]) => `<div class="row"><span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${sector(x.main)};margin-right:7px"></span>${esc(short(x.main))}${x.main === main ? ` <b class="ac">${t('RF_YOU')}</b>` : ''}</span><span class="mu sm">${esc(x.amount / 1e8)} NXC · ${pct(Number(x.amount))}%</span></div>`).join('') : `<div class="mu sm" style="margin-top:6px">${t('RF_EMPTY')}</div>`}</div>
+   <div class="card"><b>${t('RF_SEED_HASH')}</b><div class="mono sm" style="word-break:break-all;margin:6px 0">${esc(r.seed_hash)}</div><div class="mu sm">${t('RF_SEED_HINT')}</div></div>`;
+    $('rfback').onclick = () => go('wallet');
+    const on = (id, f) => { const e = document.getElementById(id); if (e)
+        e.onclick = f; };
+    on('rfspin', spin);
+    on('rfcheck', raffleCheck);
+    on('rfnew', () => showCreate('raffle'));
+    on('rfgo', raffleJoin);
+}
+async function raffleJoin() {
+    const b = $('rfgo'), sum = $('rfsum').value.trim().replace(',', '.'), to = document.getElementById('rfmain')?.value || raffleMine.main;
+    if (!/^\d+(\.\d+)?$/.test(sum)) {
+        $('rferr').textContent = t('ERR_BAD_AMOUNT');
+        return;
+    }
+    if (S.sending)
+        return toast(t('WAIT_TRANSFER'));
+    b.disabled = true;
+    b.textContent = '…';
+    S.sending = true;
+    const r = await call('wallet', `raffle ${sum} ${to}`);
+    S.sending = false;
+    if (!r.ok) {
+        const m = { bad_amount: 'ERR_BAD_AMOUNT', not_enough_funds: 'ERR_NOT_ENOUGH', node_offline: 'ERR_NODE_OFFLINE', raffle_closed: 'RF_SOON' };
+        b.disabled = false;
+        b.textContent = t(raffleMine.main ? 'RF_ADD' : 'RF_JOIN');
+        $('rferr').textContent = r.error === 'raffle_small' ? t('RF_SMALL', raffle.min) : m[r.error] ? t(m[r.error]) : why(r);
+        return;
+    }
+    $('rfsum').value = '';
+    toast(t('RF_JOINED'));
+    raffleMine = {};
+    poll();
+    await loadRaffle();
+    pageRaffle();
+    window.setTimeout(loadRaffle, 7000);
 }
 function webSettings() {
     const dark = document.body.classList.contains('dark');
@@ -2167,6 +2395,8 @@ loadLang(localStorage.getItem('lang') || '').then(() => {
         loadWebMine();
         window.setInterval(loadWebMine, 600000);
         window.setInterval(loadGift, 60000);
+        window.setInterval(() => { if (S.page === 'raffle' || S.page === 'wallet')
+            loadRaffle(); }, 15000);
     }
     // Вернулись из мини-окна — сразу свежие показатели.
     window.addEventListener('focus', () => { if (S.address && !S.sending) {

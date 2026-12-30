@@ -2328,6 +2328,7 @@ dependencies = [
  "nxc-consensus",
  "nxc-crypto",
  "nxc-p2p",
+ "nxc-state",
  "nxc-wallet",
 ]
 

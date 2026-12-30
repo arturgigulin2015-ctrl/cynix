@@ -1,18 +1,11 @@
 //! Заявка на подарок к запуску (SPEC 3.8, J-153): хозяин тестового кошелька подписывает адрес основной
 //! сети. Без подписи чужой человек мог бы записаться за счёт блоков, видимых всем в тестовой цепи.
 
-use nxc_consensus::params::{MAINNET, TESTNET};
+use nxc_consensus::params::TESTNET;
 use nxc_crypto::{Keypair, PublicKey, verify};
-
-use crate::Wallet;
 
 fn message(main: &PublicKey) -> Vec<u8> {
     [b"cynix-launch-gift", &TESTNET.chain_id.to_le_bytes()[..], main].concat()
-}
-
-/// Открытый ключ тех же слов в основной сети.
-pub fn main_public(words: &str) -> Option<PublicKey> {
-    Wallet::from_words(&MAINNET, words, "", 0, 0).ok().map(|w| w.public)
 }
 
 /// Заявка: тестовый ключ, ключ основной сети, подпись — шестнадцатерично.
@@ -34,15 +27,12 @@ pub fn check(claim: &str) -> Option<(PublicKey, PublicKey)> {
 mod tests {
     use super::*;
 
-    /// Чужой адрес в заявку не подставить; адрес основной сети — тот, что откроют эти же слова.
+    /// Чужой адрес в заявку не подставить.
     #[test]
     fn claim_is_bound_to_both_keys() {
-        let words = nxc_crypto::wallet_keys::new_mnemonic();
-        let (t, m) = (Wallet::from_words(&TESTNET, &words, "", 0, 0).unwrap(), Wallet::from_words(&MAINNET, &words, "", 0, 0).unwrap());
-        let main = main_public(&words).unwrap();
-        assert!(main == m.public && main != t.public);
-        let c = claim(t.keypair(), &main);
-        assert_eq!(check(&c), Some((t.public, main)));
+        let (t, main) = (Keypair::from_secret(&[1; 32]), Keypair::from_secret(&[2; 32]).public());
+        let c = claim(&t, &main);
+        assert_eq!(check(&c), Some((t.public(), main)));
         let thief = Keypair::from_secret(&[7; 32]).public().iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(check(&format!("{}{thief}{}", &c[..64], &c[128..])), None);
         assert_eq!(check(&c[2..]), None);
