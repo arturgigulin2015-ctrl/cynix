@@ -7,7 +7,7 @@
   const MAIN = 'main:', picked = localStorage.getItem('net');
   const net = C.nets[picked] !== undefined ? picked : C.net === 'mainnet' && has(MAIN + 'file:') ? 'mainnet' : C.nets.testnet !== undefined && has('file:') ? 'testnet' : C.net;
   const own = net === 'mainnet' ? MAIN : '', KEY = own + 'file:', gateway = C.gateway = C.nets[net];
-  C.mine = gateway + 'mine/'; C.own = own; if (C.blocks && net !== C.net) C.blocks += '?net=' + net;
+  C.mine = 'mining/?net=' + net; C.own = own; if (C.blocks && net !== C.net) C.blocks += '?net=' + net;
   // Основной кошелёк открывается и до запуска сети (J-154), но спрашивать сеть ещё не о чем.
   const early = net === 'mainnet' && C.launch > 0, OFFLINE = /^(status|create|create24|password2|restore|unlock2?|lock|address|wallets|wallet_\w+)( |$)/;
   if (early) C.blocks = C.mine = '';

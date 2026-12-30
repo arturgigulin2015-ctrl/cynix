@@ -1371,8 +1371,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nxc-del-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (file, list) = (dir.join("a.nxcw"), dir.join("wallets.txt"));
-        // Основная сеть в открытом коде ещё не запущена: узел не нужен.
-        let mut a = App::new(nxc_consensus::params::MAINNET.clone(), file.display().to_string(), None, None, list.clone());
+        // До запуска сети узел не нужен. Дата своя: в сборке дня запуска основная сеть уже идёт.
+        let mut a = App::new(nxc_consensus::Params { genesis_time: u64::MAX, ..nxc_consensus::params::MAINNET.clone() }, file.display().to_string(), None, None, list.clone());
         let mut run = |l: &str| a.handle(&Request::parse(l).unwrap()).unwrap_or_else(|e| e).line(None);
         assert!(run("wallet_delete").contains("locked"));
         let words = run("create password-1");

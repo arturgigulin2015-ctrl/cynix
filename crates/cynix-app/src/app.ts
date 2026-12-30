@@ -389,7 +389,7 @@ async function entered(address: string, fresh: boolean, name = '') {
   S.name = current()?.name || name || t('WALLET_DEFAULT_NAME');
   if (WEB && fresh) await webSaveStep();
   unlockScreen();
-  renderWho(); go('wallet'); poll();
+  renderWho(); go(WEB && !fresh && routed() || 'wallet'); poll();
   nodeAutostart();
   call('node', `watch ${S.address}`);
   if (fresh) toast(t('WALLET_SAVED'));
@@ -597,8 +597,19 @@ function renderNav() {
     if (el.dataset.p === 'earn') { S.earn = !S.earn; renderNav(); } else go(el.dataset.p!);
   });
 }
+/** Экран из адреса страницы: `#/settings`. */
+const routed = () => { const p = location.hash.replace(/^#\/?/, ''); return Object.hasOwn(PAGES, p) && (WEB_PAGES.has(p) || ['receive', 'send', 'raffle'].includes(p)) ? p : ''; };
+/** «Назад», «Вперёд» или адрес, вписанный руками. */
+function onRoute() {
+  const p = routed();
+  // Пока экран закрыт паролем или идёт перевод, уходить некуда: адрес возвращаем.
+  if (document.body.classList.contains('locked') || S.sending || !p) { if (S.page && S.address) history.pushState(null, '', '#/' + S.page); return; }
+  if (p !== S.page) { closeModal(); go(p); }
+}
 function go(p: string) {
   if (S.sending) return toast(t('WAIT_TRANSFER'));
+  // На сайте у каждого экрана свой адрес, чтобы «Назад» вело на прежний экран, а не прочь с сайта (J-159).
+  if (WEB && routed() !== p) history[routed() ? 'pushState' : 'replaceState'](null, '', '#/' + p);
   stopCamera(); S.page = p; renderNav();
   const page = $('page'); page.style.animation = 'none'; void page.offsetWidth; page.style.animation = '';
   (PAGES[p] || soon)();
@@ -1787,7 +1798,7 @@ loadLang(localStorage.getItem('lang') || '').then(() => {
   if (MINI === 'node') return startMiniNode();
   if (IS_MINI) return startMini();
   renderNav(); start();
-  if (WEB) { loadWebMine(); window.setInterval(loadWebMine, 600000); window.setInterval(loadGift, 60000); window.setInterval(() => { if (S.page === 'raffle' || S.page === 'wallet') loadRaffle(); }, 15000); }
+  if (WEB) { window.addEventListener('popstate', onRoute); loadWebMine(); window.setInterval(loadWebMine, 600000); window.setInterval(loadGift, 60000); window.setInterval(() => { if (S.page === 'raffle' || S.page === 'wallet') loadRaffle(); }, 15000); }
   // Вернулись из мини-окна — сразу свежие показатели.
   window.addEventListener('focus', () => { if (S.address && !S.sending) { poll(); if (S.page === 'mining') refreshMining(); } });
 });

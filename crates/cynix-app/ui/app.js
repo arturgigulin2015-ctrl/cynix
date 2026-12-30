@@ -515,7 +515,7 @@ async function entered(address, fresh, name = '') {
         await webSaveStep();
     unlockScreen();
     renderWho();
-    go('wallet');
+    go(WEB && !fresh && routed() || 'wallet');
     poll();
     nodeAutostart();
     call('node', `watch ${S.address}`);
@@ -795,9 +795,28 @@ function renderNav() {
             go(el.dataset.p);
     });
 }
+/** Экран из адреса страницы: `#/settings`. */
+const routed = () => { const p = location.hash.replace(/^#\/?/, ''); return Object.hasOwn(PAGES, p) && (WEB_PAGES.has(p) || ['receive', 'send', 'raffle'].includes(p)) ? p : ''; };
+/** «Назад», «Вперёд» или адрес, вписанный руками. */
+function onRoute() {
+    const p = routed();
+    // Пока экран закрыт паролем или идёт перевод, уходить некуда: адрес возвращаем.
+    if (document.body.classList.contains('locked') || S.sending || !p) {
+        if (S.page && S.address)
+            history.pushState(null, '', '#/' + S.page);
+        return;
+    }
+    if (p !== S.page) {
+        closeModal();
+        go(p);
+    }
+}
 function go(p) {
     if (S.sending)
         return toast(t('WAIT_TRANSFER'));
+    // На сайте у каждого экрана свой адрес, чтобы «Назад» вело на прежний экран, а не прочь с сайта (J-159).
+    if (WEB && routed() !== p)
+        history[routed() ? 'pushState' : 'replaceState'](null, '', '#/' + p);
     stopCamera();
     S.page = p;
     renderNav();
@@ -2392,6 +2411,7 @@ loadLang(localStorage.getItem('lang') || '').then(() => {
     renderNav();
     start();
     if (WEB) {
+        window.addEventListener('popstate', onRoute);
         loadWebMine();
         window.setInterval(loadWebMine, 600000);
         window.setInterval(loadGift, 60000);
