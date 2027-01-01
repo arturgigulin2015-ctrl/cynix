@@ -7,6 +7,7 @@
 //!          [--exit-at-height N] [--quit-after-secs S] [--app] [--no-seeds]
 //! ```
 //! Без `--peer` узел подключается к адресам из параметров сети (`seed_peers`, J-055);
+//! `--launch-lists gifts.txt raffle.txt` — кому платит первый блок, из файлов шлюза (J-162, день запуска).
 //! `--no-seeds` — не подключаться (для узла, который сам в этом списке).
 //! `--app` — узел принимает команды по строкам из окна или терминала: `status`, `peers`, `nodes`,
 //! `node_status`, `stop` (docs/APP.md, J-050). Журнал тогда идёт в stderr.
@@ -1068,6 +1069,37 @@ fn app_reply(node: &Node, r: &nxc_p2p::app::Request) -> Option<nxc_p2p::app::Rep
     })
 }
 
+/// Список первого блока из файлов шлюза (J-162): подарки (SPEC 3.8) — «адрес …», розыгрыш (SPEC 3.9) —
+/// «адрес, записано, место, приз». Тот же список `scripts/launch_copy.sh` вписывает в программы для людей.
+fn launch_lists(gifts: &str, raffle: &str) -> Result<Vec<([u8; 32], u64)>, String> {
+    use nxc_consensus::params::{LAUNCH_GIFT, LAUNCH_GIFT_MAX, RAFFLE_PRIZES};
+    let rows = |t: &str| t.lines().filter(|l| !l.trim().is_empty()).map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let key = |a: &str| nxc_crypto::wallet_keys::parse_address(a).ok_or(format!("это не адрес: {a}"));
+    let mut sum = std::collections::BTreeMap::<[u8; 32], u64>::new();
+    for r in rows(gifts) {
+        if sum.insert(key(&r[0])?, LAUNCH_GIFT).is_some() {
+            return Err(format!("подарок записан дважды: {}", r[0]));
+        }
+    }
+    if sum.len() > LAUNCH_GIFT_MAX {
+        return Err("подарков больше, чем мест".into());
+    }
+    let rows = rows(raffle);
+    let mut won = Vec::new();
+    for r in &rows {
+        let n = |i: usize| r.get(i).and_then(|v| v.parse::<u64>().ok()).ok_or(format!("непонятная строка: {}", r.join(" ")));
+        if n(2)? > 0 {
+            won.push((n(2)?, n(3)?));
+            *sum.entry(key(&r[0])?).or_default() += n(3)?;
+        }
+    }
+    won.sort_unstable();
+    if won != (1..).zip(RAFFLE_PRIZES).take(rows.len()).collect::<Vec<_>>() {
+        return Err("неверные места или призы".into());
+    }
+    Ok(sum.into_iter().collect())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -1095,6 +1127,19 @@ fn main() {
     if (has("--test-funds") || has("--fill-blocks")) && p.name != "regtest" {
         eprintln!("--test-funds и --fill-blocks только для regtest");
         std::process::exit(2);
+    }
+    if let Some(gifts) = get("--launch-lists") {
+        let raffle = args.iter().position(|a| a == "--launch-lists").and_then(|i| args.get(i + 2)).cloned().unwrap_or_default();
+        let read = |f: &str| std::fs::read_to_string(f).unwrap_or_else(|e| {
+            eprintln!("{f}: {e}");
+            std::process::exit(2)
+        });
+        let list = launch_lists(&read(&gifts), &read(&raffle)).unwrap_or_else(|e| {
+            eprintln!("--launch-lists: {e}");
+            std::process::exit(2)
+        });
+        log(&format!("подарки и призы первого блока: {} адресов, {} NXC", list.len(), list.iter().map(|x| x.1).sum::<u64>() / nxc_consensus::COIN));
+        p.launch_gifts = Vec::leak(list);
     }
     let p_for_key = p.clone();
     let node = Arc::new(Node {
@@ -1273,5 +1318,23 @@ fn main() {
             log(&format!("время вышло, высота {h}"));
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    /// J-162: подарок и приз одного адреса складываются; повтор и неверный приз — отказ.
+    #[test]
+    fn lists_add_up_and_reject_errors() {
+        let a = |i: u8| nxc_crypto::wallet_keys::address(&nxc_crypto::Keypair::from_secret(&[i; 32]).public()).to_uppercase();
+        let coin = nxc_consensus::COIN;
+        let raffle = format!("{} 5 1 {}\n{} 5 2 {}\n", a(1), 10_000 * coin, a(3), 5_000 * coin);
+        let l = super::launch_lists(&format!("{} x\n{}\n", a(1), a(2)), &raffle).unwrap();
+        let mut sums: Vec<_> = l.iter().map(|x| x.1 / coin).collect();
+        sums.sort();
+        assert_eq!(sums, [500, 5_000, 10_500]);
+        assert!(super::launch_lists(&format!("{0}\n{0}\n", a(1)), "").is_err());
+        assert!(super::launch_lists("", &raffle.replace(" 2 ", " 3 ")).is_err());
+        assert!(super::launch_lists("мусор", "").is_err());
     }
 }

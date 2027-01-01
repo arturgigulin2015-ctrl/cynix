@@ -3,7 +3,7 @@
 A cryptocurrency written in Rust: hybrid proof-of-work (RandomX for CPU, KawPoW for GPU), service nodes, a
 hard supply limit of 50M NXC with self-regulating fees.
 
-**Status:** testnet. Not for real money yet.
+**Status:** the main network opened on January 1, 2027, 12:00 UTC. New and experimental software: use it at your own risk.
 
 ## Download ready-made programs
 Compiled builds are in the releases repository: **https://github.com/arturgigulin2015-ctrl/cynix-releases**

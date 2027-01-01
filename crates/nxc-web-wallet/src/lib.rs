@@ -57,7 +57,11 @@ thread_local! {
 
 fn params(net: &str) -> Params {
     match net {
-        "mainnet" => MAINNET.clone(),
+        // Сайт выкладывается до запуска: дату (она объявлена, секрета в ней нет) вписывает `web.sh … auto` (J-162).
+        "mainnet" => match option_env!("CYNIX_LAUNCH").and_then(|v| v.parse().ok()) {
+            Some(at) if MAINNET.launch_time().is_none() => nxc_consensus::Params { genesis_time: at, ..MAINNET.clone() },
+            _ => MAINNET.clone(),
+        },
         "regtest" => REGTEST.clone(),
         _ => TESTNET.clone(),
     }

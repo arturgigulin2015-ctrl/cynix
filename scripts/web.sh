@@ -4,11 +4,13 @@
 #   ./scripts/web.sh https://шлюз/    — для GitHub, со ссылками сайтов друг на друга
 #   ./scripts/web.sh https://шлюз/ main — две сети, основная первой (J-152): её шлюз — https://шлюз/main/, страница майнинга — target/web/mine-main
 #   ./scripts/web.sh https://шлюз/ early — до запуска (J-154): как без аргумента, но основной кошелёк уже можно открыть
+#   ./scripts/web.sh https://шлюз/ auto — до запуска, но в час запуска сайты сами переключаются на основную сеть (J-162)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 GATE="${1:-}"; NET=testnet; NETS="{ testnet: '$GATE' }"
 if [ "${2:-}" = main ]; then NET=mainnet; NETS="{ mainnet: '${GATE}main/', testnet: '$GATE' }"; fi
-LAUNCH=0; [ "${2:-}" != early ] || { LAUNCH=1798804800; NETS="{ testnet: '$GATE', mainnet: '${GATE}main/' }"; } # 01.01.2027 12:00 UTC, дата объявлена
+LAUNCH=0; [[ "${2:-}" != early && "${2:-}" != auto ]] || { LAUNCH=1798804800; NETS="{ testnet: '$GATE', mainnet: '${GATE}main/' }"; } # 01.01.2027 12:00 UTC, дата объявлена
+[ "${2:-}" != auto ] || export CYNIX_LAUNCH=$LAUNCH # дата для кошелька в браузере
 WALLET="${GATE:+https://cynix-crypto.github.io/}"; BLOCKS="${GATE:+https://cynix-block.github.io/}"
 UI=crates/cynix-app/ui; W=target/web/wallet; B=target/web/blocks; M=target/web/mine
 # Майнинг — только с нашего сервера (правила GitHub Pages его запрещают): `mine/` у шлюза каждой сети.
@@ -25,6 +27,11 @@ for d in "$B" "$M"; do cp web/lang.js "$d/"; mkdir -p "$d/locales"; cp web/local
 rm "$W/locales/README.md"
 echo "window.CYNIX_WEB = { net: '$NET', nets: $NETS, launch: $LAUNCH, blocks: '$BLOCKS' };" > "$W/config.js"
 echo "window.CYNIX_BLOCKS = { net: '$NET', nets: $([ "$LAUNCH" = 0 ] && echo "$NETS" || echo "{ testnet: '$GATE' }"), wallet: '$WALLET' };" > "$B/config.js"
+if [ -n "${CYNIX_LAUNCH:-}" ]; then
+  # Решают часы посетителя: до часа запуска — как `early`, после — как `main`.
+  echo "if (Date.now() >= ${LAUNCH}000) { CYNIX_WEB.net = 'mainnet'; CYNIX_WEB.launch = 0; }" >> "$W/config.js"
+  echo "if (Date.now() >= ${LAUNCH}000) { CYNIX_BLOCKS.net = 'mainnet'; CYNIX_BLOCKS.nets = { mainnet: '${GATE}main/', testnet: '$GATE' }; }" >> "$B/config.js"
+fi
 MS=("$M"); [ "$NET" = testnet ] || { rm -rf "$M-main"; cp -r "$M" "$M-main"; MS+=("$M-main"); }
 for d in "${MS[@]}"; do
   n=testnet; q=; [ "$NET" = testnet ] || q="?net=testnet"; [ "$d" = "$M" ] || { n=mainnet; q=; }

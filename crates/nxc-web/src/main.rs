@@ -9,6 +9,7 @@
 //! (для проверки у себя; на настоящем сайте они лежат на GitHub).
 //! `--gifts файл` — запись на подарок к запуску (`gift.rs`), только для тестовой сети.
 //! `--raffle файл` — розыгрыш (`raffle.rs`): рядом с файлом лежит и сид, их нельзя терять и показывать.
+//! `--raffle-skip адрес` — записи этого кошелька не участвуют (кошелёк автора, J-160).
 //! `--behind-proxy` — перед шлюзом стоит HTTPS-посредник (Caddy): адрес человека брать из его
 //! заголовка `X-Forwarded-For`. Без посредника не включать: заголовок может написать кто угодно.
 
@@ -336,7 +337,8 @@ fn main() {
     let raffle = get("--raffle").map(|f| {
         // Для пробной сети час розыгрыша можно назначить свой; в тестовой он вписан в правила.
         let until = get("--raffle-until").filter(|_| p.name == REGTEST.name).and_then(|v| v.parse().ok());
-        raffle::Raffle::open(f, until.unwrap_or(nxc_consensus::params::RAFFLE_UNTIL)).unwrap_or_else(|e| fail(e))
+        let skip = get("--raffle-skip").map(|a| nxc_crypto::wallet_keys::parse_address(&a).unwrap_or_else(|| fail("--raffle-skip: это не адрес".into())));
+        raffle::Raffle::open(f, until.unwrap_or(nxc_consensus::params::RAFFLE_UNTIL), skip).unwrap_or_else(|e| fail(e))
     });
     if raffle.is_some() && p.name == MAINNET.name {
         fail("--raffle — не для основной сети".into());

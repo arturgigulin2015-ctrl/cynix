@@ -22,6 +22,8 @@ pub struct Raffle {
     file: String,
     seed: Key,
     until: u64,
+    /// Кошелёк автора: его записи не участвуют (J-160).
+    skip: Option<Key>,
     now: Mutex<Wheel>,
 }
 
@@ -47,7 +49,7 @@ fn save(file: &str, text: &str) -> std::io::Result<()> {
 }
 
 impl Raffle {
-    pub fn open(file: String, until: u64) -> Result<Self, String> {
+    pub fn open(file: String, until: u64, skip: Option<Key>) -> Result<Self, String> {
         let seed_file = format!("{file}.seed");
         let err = |e: std::io::Error| format!("{seed_file}: {e}");
         let seed: Key = match std::fs::read_to_string(&seed_file) {
@@ -77,7 +79,7 @@ impl Raffle {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{file}: {e}")),
         }
-        Ok(Self { file, seed, until, now: Mutex::new(now) })
+        Ok(Self { file, seed, until, skip, now: Mutex::new(now) })
     }
 
     /// Раз в несколько секунд: свежий список, а когда пришёл час — розыгрыш, один раз и навсегда.
@@ -90,7 +92,7 @@ impl Raffle {
             return;
         }
         let list = match locks(&key()) {
-            Ok((_, l)) => sectors(l.iter().map(|(_, l)| l)),
+            Ok((_, l)) => sectors(l.iter().map(|(_, l)| l).filter(|l| Some(l.owner) != self.skip)),
             Err(e) => return eprintln!("розыгрыш: узел не ответил: {e}"),
         };
         let mut won = None;
@@ -138,13 +140,13 @@ mod tests {
         let clean = || ["", ".seed"].map(|x| std::fs::remove_file(format!("{file}{x}")));
         let _ = clean();
         let lock = |i: u8, n: u64| ([i; 32], nxc_state::Lock { owner: [i; 32], to: key(), amount: n * COIN, hash: nxc_crypto::Keypair::from_secret(&[i; 32]).public(), until: RAFFLE_UNLOCK });
-        let r = Raffle::open(file.clone(), 100).unwrap();
+        let r = Raffle::open(file.clone(), 100, None).unwrap();
         let seed = hex(&r.seed);
         r.update_at(99, |_| Ok((0, vec![lock(1, 5), lock(2, 6)])));
         let s = r.status().line(None);
         assert!(s.contains(&hex(&sha256(&r.seed))) && !s.contains(&seed) && s.contains("\"done\":false"));
         // Сид переживает перезапуск; ошибка узла в час розыгрыша не даёт пустого результата.
-        let r = Raffle::open(file.clone(), 100).unwrap();
+        let r = Raffle::open(file.clone(), 100, None).unwrap();
         assert_eq!(hex(&r.seed), seed);
         r.update_at(100, |_| Err(std::io::ErrorKind::TimedOut.into()));
         assert!(r.status().line(None).contains("\"done\":false"));
@@ -152,9 +154,27 @@ mod tests {
         r.update_at(102, |_| Ok((0, vec![lock(9, 500)])));
         let s = r.status().line(None);
         assert!(s.contains(&format!("\"seed\":\"{seed}\"")) && s.contains("\"done\":true"));
-        assert_eq!(Raffle::open(file.clone(), 100).unwrap().status().line(None), s);
+        assert_eq!(Raffle::open(file.clone(), 100, None).unwrap().status().line(None), s);
         let t = std::fs::read_to_string(&file).unwrap();
         assert!(t.lines().count() == 4 && t.contains(" 1 1000000000000\n") && t.contains(" 3 250000000000\n"));
+        let _ = clean();
+    }
+
+    /// J-160: записи автора не попадают ни в список, ни в победители.
+    #[test]
+    fn author_is_left_out() {
+        let file = std::env::temp_dir().join(format!("nxc-raffle-skip-{}", std::process::id())).to_string_lossy().into_owned();
+        let clean = || ["", ".seed"].map(|x| std::fs::remove_file(format!("{file}{x}")));
+        let _ = clean();
+        let main = |i: u8| nxc_crypto::Keypair::from_secret(&[i; 32]).public();
+        let lock = |i: u8, n: u64| ([i; 32], nxc_state::Lock { owner: [i; 32], to: key(), amount: n * COIN, hash: main(i), until: RAFFLE_UNLOCK });
+        let r = Raffle::open(file.clone(), 100, Some([1; 32])).unwrap();
+        for t in [99, 100] {
+            r.update_at(t, |_| Ok((0, vec![lock(1, 1001), lock(2, 520)])));
+            assert_eq!(r.now.lock().unwrap().0, vec![(main(2), 520 * COIN)]);
+        }
+        let t = std::fs::read_to_string(&file).unwrap();
+        assert!(t.lines().count() == 1 && t.contains(" 1 1000000000000\n"));
         let _ = clean();
     }
 }
